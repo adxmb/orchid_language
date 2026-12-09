@@ -62,5 +62,10 @@ if(ORCHID_BUILD_TESTS)
   add_test(NAME lexer_tests COMMAND lexer_tests)
   add_executable(parser_tests tests/parser_tests.cpp)
   target_link_libraries(parser_tests PRIVATE orchid::orchid orchid_options)
+  if(MSVC)
+    # MSVC Debug frames are large, and the default stack is 1 MB. The depth-limit tests
+    # nest 1000 levels deep, so give this test program 8 MB, as Linux and macOS have.
+    target_link_options(parser_tests PRIVATE /STACK:8388608)
+  endif()
   add_test(NAME parser_tests COMMAND parser_tests)
 endif()

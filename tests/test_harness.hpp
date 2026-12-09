@@ -39,8 +39,10 @@ std::string show(const T& v) {
 inline int run_all() {
   for (const TestCase& t : all_tests()) {
     int before = g_failures;
+    // Print the name first and flush, so a crash shows which test was running.
+    std::cout << "  " << t.name << " ... " << std::flush;
     t.fn();
-    std::cout << (g_failures == before ? "  ok    " : "  FAIL  ") << t.name << '\n';
+    std::cout << (g_failures == before ? "ok" : "FAIL") << '\n';
   }
   std::cout << '\n'
             << all_tests().size() << " tests, " << g_checks << " checks, " << g_failures
