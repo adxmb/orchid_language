@@ -17,6 +17,11 @@ std::string_view to_string(Severity severity) {
   return "error";
 }
 
+bool has_errors(const std::vector<Diagnostic>& diagnostics) {
+  return std::any_of(diagnostics.begin(), diagnostics.end(),
+                     [](const Diagnostic& d) { return d.severity == Severity::Error; });
+}
+
 void print_diagnostic(std::ostream& out, std::string_view filename, std::string_view source,
                       const Diagnostic& diag) {
   const Span& s = diag.span;

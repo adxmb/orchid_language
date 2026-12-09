@@ -39,6 +39,8 @@ add_library(orchid_lib
   src/token.cpp
   src/diagnostics.cpp
   src/lexer.cpp
+  src/ast_dump.cpp
+  src/parser.cpp
 )
 add_library(orchid::orchid ALIAS orchid_lib)
 set_target_properties(orchid_lib PROPERTIES OUTPUT_NAME orchid)
@@ -49,6 +51,8 @@ target_link_libraries(orchid_lib PRIVATE orchid_options)
 if(ORCHID_BUILD_TOOLS)
   add_executable(lexdump tools/lexdump.cpp)
   target_link_libraries(lexdump PRIVATE orchid::orchid orchid_options)
+  add_executable(parsedump tools/parsedump.cpp)
+  target_link_libraries(parsedump PRIVATE orchid::orchid orchid_options)
 endif()
 
 if(ORCHID_BUILD_TESTS)
@@ -56,4 +60,12 @@ if(ORCHID_BUILD_TESTS)
   add_executable(lexer_tests tests/lexer_tests.cpp)
   target_link_libraries(lexer_tests PRIVATE orchid::orchid orchid_options)
   add_test(NAME lexer_tests COMMAND lexer_tests)
+  add_executable(parser_tests tests/parser_tests.cpp)
+  target_link_libraries(parser_tests PRIVATE orchid::orchid orchid_options)
+  if(MSVC)
+    # MSVC Debug frames are large, and the default stack is 1 MB. The depth-limit tests
+    # nest 1000 levels deep, so give this test program 8 MB, as Linux and macOS have.
+    target_link_options(parser_tests PRIVATE /STACK:8388608)
+  endif()
+  add_test(NAME parser_tests COMMAND parser_tests)
 endif()
