@@ -4,6 +4,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "orchid/token.hpp"
 
@@ -18,6 +19,9 @@ struct Diagnostic {
   Span span;
   std::string message;
 };
+
+// True if the list has at least one diagnostic with severity Error.
+bool has_errors(const std::vector<Diagnostic>& diagnostics);
 
 // Prints a diagnostic with the source line and a pointer to the error:
 //

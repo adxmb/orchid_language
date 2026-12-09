@@ -5,7 +5,7 @@
 Script your C++ program with pattern matching and optional types. Calls to the
 host API are checked even in untyped scripts, and code reloads while the program runs.
 
-> Status: early development. The lexer is complete. Next: the parser.
+> Status: early development. The lexer and the parser are complete. Next: name resolution and an interpreter.
 
 ```ocaml
 type shape =
@@ -86,17 +86,27 @@ and its compiler warnings do not apply to your code.
 echo 'let x = "a ${b} c";;' | ./build/lexdump
 ```
 
+`parsedump` prints the syntax tree of each top-level item as an S-expression, then any errors:
+
+```sh
+./build/parsedump examples/geometry.orch
+echo 'let x = 1 + 2 * 3;;' | ./build/parsedump     # (def x () (+ 1 (* 2 3)))
+```
+
 ## Layout
 
-| Path                             | Contents                                        |
-| -------------------------------- | ----------------------------------------------- |
-| `include/orchid/token.hpp`       | Token kinds, `Span` (source position), `Token`  |
-| `include/orchid/lexer.hpp`       | `lex(source)` returns tokens and diagnostics    |
-| `include/orchid/diagnostics.hpp` | `Diagnostic`, `Severity`, and the error printer |
-| `src/`                           | Implementation                                  |
-| `tools/lexdump.cpp`              | Token-dump tool                                 |
-| `tests/lexer_tests.cpp`          | Lexer tests (small built-in test harness)       |
-| `examples/geometry.orch`         | Example program that uses all syntax            |
+| Path                             | Contents                                             |
+| -------------------------------- | ---------------------------------------------------- |
+| `include/orchid/token.hpp`       | Token kinds, `Span` (source position), `Token`       |
+| `include/orchid/lexer.hpp`       | `lex(source)` returns tokens and diagnostics         |
+| `include/orchid/ast.hpp`         | Syntax tree: types, patterns, expressions, items     |
+| `include/orchid/parser.hpp`      | `parse(source)` returns a program and diagnostics    |
+| `include/orchid/diagnostics.hpp` | `Diagnostic`, `Severity`, and the error printer      |
+| `src/`                           | Implementation                                       |
+| `tools/lexdump.cpp`              | Token-dump tool                                      |
+| `tools/parsedump.cpp`            | Syntax-tree dump tool                                |
+| `tests/`                         | Lexer and parser tests (small built-in test harness) |
+| `examples/geometry.orch`         | Example program that uses all syntax                 |
 
 Source files use the `.orch` extension.
 
@@ -108,3 +118,17 @@ Source files use the `.orch` extension.
 - **Interpolation:** `"a ${x} b"` gives `INTERP_START("a ")`, tokens of `x`, `INTERP_END(" b")`. More parts use `INTERP_MID`. Braces inside `${ }` are counted, and strings can nest.
 - **Comments:** `// line` and `/* block */`. Block comments nest.
 - **Errors:** the lexer does not stop. It records a diagnostic, emits an `ERROR` token, and continues.
+
+## Parser rules
+
+- **Precedence** (lowest first): `;`, `:=`, `|>`, `>>`, `||`, `&&`, comparisons, `::`, `@` `^`, `+` `-`, `*` `/` `mod`, unary `-` `not`, application and `lazy`, `!`, `.`
+- **`x |> f` is `f x`** and **`f >> g` is `fn $x -> g (f $x)`**. The parser removes these operators, so later stages never see them.
+- **`T?` is `T option`.**
+- **A `let` is recursive** when it has parameters or its value is an `fn`.
+- **`let`, `fn` and `match` arms extend as far right as possible.** Use parentheses to limit them. An inner `match` takes all the cases after it.
+- **`f -1` is a subtraction.** Write `f (-1)` for a negative argument.
+- **`lazy f x` is `lazy (f x)`.**
+- **A trailing `;`** is allowed before `)` and `;;`.
+- **A top-level item ends with `;;`.** The last item may end at the end of the file.
+- **Limits** protect programs that run untrusted scripts. Nesting deeper than 1000 levels, and chains longer than 1000 (`a + b + ...`, `a.b.c...`), give an error and do not overflow the stack. Sequences (`a; b; c`) and lists have no limit.
+- **Errors:** after an error, the parser skips to the next `;;` and continues. Items with errors are not in the result.

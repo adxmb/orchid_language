@@ -1,86 +1,28 @@
-// Lexer tests. A small test harness is included here so that the project has
-// no external dependencies. You can move to Catch2 or GoogleTest later.
+// Lexer tests.
 
 #include <cmath>
 #include <cstdint>
-#include <iostream>
 #include <iterator>
 #include <string>
-#include <type_traits>
 #include <vector>
 
 #include "orchid/lexer.hpp"
+#include "test_harness.hpp"
 
 using namespace orchid;
 using K = TokenKind;
 
-// ---------- Minimal test harness ----------
+// ---------- Test helpers ----------
 
 namespace {
 
-int g_checks = 0;
-int g_failures = 0;
-
-struct TestCase {
-  const char* name;
-  void (*fn)();
-};
-std::vector<TestCase>& all_tests() {
-  static std::vector<TestCase> tests;
-  return tests;
-}
-struct Register {
-  Register(const char* name, void (*fn)()) { all_tests().push_back({name, fn}); }
-};
-
+using harness::show;
 std::string show(TokenKind k) { return std::string(to_string(k)); }
-std::string show(const std::string& s) { return "\"" + s + "\""; }
-std::string show(std::string_view s) { return "\"" + std::string(s) + "\""; }
-std::string show(const char* s) { return "\"" + std::string(s) + "\""; }
 std::string show(const std::vector<TokenKind>& ks) {
   std::string out = "[";
   for (size_t i = 0; i < ks.size(); ++i) out += (i ? " " : "") + show(ks[i]);
   return out + "]";
 }
-template <class T>
-std::string show(const T& v) {
-  if constexpr (std::is_arithmetic_v<T>)
-    return std::to_string(v);
-  else
-    return "<value>";
-}
-
-}  // namespace
-
-#define TEST(name)                              \
-  static void name();                           \
-  static Register register_##name(#name, name); \
-  static void name()
-
-#define CHECK(cond)                                                              \
-  do {                                                                           \
-    ++g_checks;                                                                  \
-    if (!(cond)) {                                                               \
-      ++g_failures;                                                              \
-      std::cerr << __FILE__ << ':' << __LINE__ << ": CHECK failed: " #cond "\n"; \
-    }                                                                            \
-  } while (0)
-
-#define CHECK_EQ(a, b)                                                                   \
-  do {                                                                                   \
-    ++g_checks;                                                                          \
-    const auto va_ = (a); /* copies: (a) can refer into a temporary */                   \
-    const auto vb_ = (b);                                                                \
-    if (!(va_ == vb_)) {                                                                 \
-      ++g_failures;                                                                      \
-      std::cerr << __FILE__ << ':' << __LINE__ << ": CHECK_EQ failed: " #a " == " #b     \
-                << "\n    left:  " << show(va_) << "\n    right: " << show(vb_) << '\n'; \
-    }                                                                                    \
-  } while (0)
-
-// ---------- Helpers ----------
-
-namespace {
 
 // Token kinds without the final Eof.
 std::vector<TokenKind> kinds(std::string_view src) {
@@ -425,14 +367,4 @@ if result <> [] then print "Sum: ${force big}";;
 
 // ---------- Runner ----------
 
-int main() {
-  for (const TestCase& t : all_tests()) {
-    int before = g_failures;
-    t.fn();
-    std::cout << (g_failures == before ? "  ok    " : "  FAIL  ") << t.name << '\n';
-  }
-  std::cout << '\n'
-            << all_tests().size() << " tests, " << g_checks << " checks, " << g_failures
-            << " failures\n";
-  return g_failures == 0 ? 0 : 1;
-}
+int main() { return harness::run_all(); }
