@@ -1,0 +1,38 @@
+// geometry.orch
+import List;;
+
+type shape =
+  | Circle of float
+  | Rect of float * float;;
+
+type person = { name : string, age : int };;
+
+/* Area of a shape.
+   /* nested comments are allowed */ */
+let area (s : shape) : float =
+  match s with
+  | Circle r -> 3.14 * r * r
+  | Rect (w, h) -> w * h;;
+
+let find_adult (people : person list) : person? =
+  match people with
+  | [] -> None
+  | p :: rest -> if p.age >= 18 then Some p else find_adult rest;;
+
+let make_counter () =
+  let cell = ref 0 in
+  fn () -> (cell := !cell + 1; !cell);;
+
+let mut total = 0.0;;
+let shapes = [Circle 1.0, Rect (2.0, 3.0)];;
+
+List.iter (fn s -> total := total + area s) shapes;;
+print "Total area: ${total}";;
+
+let result =
+  [1, 2, 3, 4, 5]
+  |> List.filter (fn x -> x mod 2 == 0)
+  |> List.map (fn x -> x * 10);;
+
+let big = lazy (List.sum (List.range 1 1000000));;
+if result <> [] then print "Sum: ${force big}";;
