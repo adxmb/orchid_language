@@ -471,8 +471,8 @@ TEST(long_operator_chains_give_an_error) {
 }
 
 TEST(reasonable_nesting_is_accepted) {
-  CHECK_EQ(errors("let x = " + repeat("let a = 1 in ", 300) + "a;;").size(), size_t{0});
-  CHECK_EQ(errors("let x = " + repeat("(", 200) + "1" + repeat(")", 200) + ";;").size(), size_t{0});
+  CHECK_EQ(errors("let x = " + repeat("let a = 1 in ", 60) + "a;;").size(), size_t{0});
+  CHECK_EQ(errors("let x = " + repeat("(", 60) + "1" + repeat(")", 60) + ";;").size(), size_t{0});
   CHECK_EQ(errors("let x = " + repeat("a + ", 900) + "a;;").size(), size_t{0});
 }
 

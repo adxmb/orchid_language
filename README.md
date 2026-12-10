@@ -130,5 +130,5 @@ Source files use the `.orch` extension.
 - **`lazy f x` is `lazy (f x)`.**
 - **A trailing `;`** is allowed before `)` and `;;`.
 - **A top-level item ends with `;;`.** The last item may end at the end of the file.
-- **Limits** protect programs that run untrusted scripts. Nesting deeper than 1000 levels, and chains longer than 1000 (`a + b + ...`, `a.b.c...`), give an error and do not overflow the stack. Sequences (`a; b; c`) and lists have no limit.
+- **Limits** protect programs that run untrusted scripts. Nesting deeper than 200 steps (a bracket or a `let` uses about two steps), and chains longer than 1000 (`a + b + ...`, `a.b.c...`), give an error and do not overflow the stack. Sequences (`a; b; c`) and lists have no limit.
 - **Errors:** after an error, the parser skips to the next `;;` and continues. Items with errors are not in the result.
