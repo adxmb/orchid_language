@@ -37,6 +37,7 @@ struct TypeTuple {
 
 struct Type {
   Span span;
+  uint32_t height = 1;
   std::variant<TypeCon, TypeVar, TypeFun, TypeTuple> node;
 };
 
@@ -86,6 +87,7 @@ struct PAnnot {  // (p : type)
 
 struct Pattern {
   Span span;
+  uint32_t height = 1;
   std::variant<PWild, PVar, PUnit, PBool, PInt, PFloat, PString, PCon, PTuple, PList, PCons,
                PRecord, PAnnot>
       node;
@@ -218,6 +220,7 @@ struct ELazy {
 
 struct Expr {
   Span span;
+  uint32_t height = 1;
   std::variant<EUnit, EBool, EInt, EFloat, EString, EInterp, EVar, ECon, EField, ELambda, EApply,
                EUnary, EBinary, EAssign, ESeq, EIf, ELet, EMatch, ETuple, EList, ERecord, EAnnot,
                ELazy>

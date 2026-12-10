@@ -8,6 +8,9 @@
 
 namespace orchid {
 
+// The largest tree height that the parser accepts for one item (see `height` in ast.hpp).
+// Every tree that `parse` and `parse_expression` return is at most this tall.
+inline constexpr unsigned kMaxTreeHeight = 250;
 struct ParseResult {
   ast::Program program;
   std::vector<Diagnostic> diagnostics;  // lexer and parser diagnostics, in source order
@@ -19,7 +22,8 @@ struct ParseResult {
 //   (the standard library can still throw std::bad_alloc).
 // - After an error, the parser skips to the next ';;' and continues, so one run
 //   can report many errors. Items with errors are not in the result.
-// - Deeply nested input gives an error. It does not overflow the stack.
+// - Deeply nested input and very long operator chains give an error. They do not overflow
+//   the stack. No returned tree is taller than kMaxTreeHeight.
 ParseResult parse(std::string_view source);
 
 struct ParseExprResult {
