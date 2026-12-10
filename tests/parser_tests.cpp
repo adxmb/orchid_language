@@ -465,15 +465,35 @@ TEST(deep_types_and_patterns_give_an_error) {
 }
 
 TEST(long_operator_chains_give_an_error) {
-  CHECK(contains(e(repeat("a + ", 5000) + "a"), "too long"));
-  CHECK(contains(e("p" + repeat(".a", 5000)), "too long"));
-  CHECK(contains(ty(repeat("int ", 1) + repeat("list ", 5000)), "too long"));
+  CHECK(contains(e(repeat("a + ", 5000) + "a"), "too many levels"));
+  CHECK(contains(e("p" + repeat(".a", 5000)), "too many levels"));
+  CHECK(contains(ty(repeat("int ", 1) + repeat("list ", 5000)), "too many levels"));
+}
+
+TEST(nested_chains_add_up_and_give_an_error) {
+  // Each level adds 100 to the height of the tree. The tree must not grow without limit.
+  std::string s = "a";
+  for (int i = 0; i < 60; ++i) s = "(" + s + repeat(" + a", 100) + ")";
+  CHECK(contains(e(s), "too many levels"));
+  std::string f = "a";
+  for (int i = 0; i < 60; ++i) f = "(" + f + ")" + repeat(".b", 100);
+  CHECK(contains(e(f), "too many levels"));
+}
+
+TEST(trees_are_never_taller_than_the_limit) {
+  ParseExprResult r = parse_expression(repeat("a + ", 200) + "a");
+  CHECK(r.expr != nullptr);
+  CHECK(r.expr->height <= kMaxTreeHeight);
+  CHECK_EQ(r.expr->height, 201u);  // 200 additions and the leftmost name
+  CHECK_EQ(parse_expression("a").expr->height, 1u);
+  CHECK_EQ(parse_expression("f a b").expr->height, 2u);
+  CHECK_EQ(parse_expression("f (g (h x))").expr->height, 4u);
 }
 
 TEST(reasonable_nesting_is_accepted) {
   CHECK_EQ(errors("let x = " + repeat("let a = 1 in ", 60) + "a;;").size(), size_t{0});
   CHECK_EQ(errors("let x = " + repeat("(", 60) + "1" + repeat(")", 60) + ";;").size(), size_t{0});
-  CHECK_EQ(errors("let x = " + repeat("a + ", 900) + "a;;").size(), size_t{0});
+  CHECK_EQ(errors("let x = " + repeat("a + ", 200) + "a;;").size(), size_t{0});
 }
 
 TEST(very_long_sequences_are_flat_and_accepted) {
