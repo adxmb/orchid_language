@@ -12,7 +12,7 @@ namespace {
 using namespace ast;
 using K = TokenKind;
 
-constexpr int kMaxDepth = 1000;  // limit for nested expressions, patterns and types
+constexpr int kMaxDepth = 200;   // limit for nested expressions, patterns and types
 constexpr int kMaxChain = 1000;  // limit for long chains like a + b + c + ... and a.b.c.d
 
 // Returns from the current function with nullptr when `expr` gives a null pointer.
