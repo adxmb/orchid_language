@@ -1,6 +1,7 @@
 #include "orchid/parser.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <optional>
 #include <string>
 
@@ -12,8 +13,102 @@ namespace {
 using namespace ast;
 using K = TokenKind;
 
-constexpr int kMaxDepth = 200;   // limit for nested expressions, patterns and types
-constexpr int kMaxChain = 1000;  // limit for long chains like a + b + c + ... and a.b.c.d
+constexpr int kMaxDepth = 200;                   // limit for nested expressions, patterns and types
+constexpr uint32_t kMaxHeight = kMaxTreeHeight;  // limit for the height of the tree
+
+// ---------- Tree height ----------
+
+// The height of a node is 1 + the largest height of its children. The parser needs the
+// height of chains like `a + b + c + ...`, which grow to the left, and of nested chains,
+// where the heights add up. Nesting alone is limited by kMaxDepth.
+struct Height {
+  uint32_t h = 0;
+  void add(const ExprPtr& p) {
+    if (p) h = std::max(h, p->height);
+  }
+  void add(const PatternPtr& p) {
+    if (p) h = std::max(h, p->height);
+  }
+  void add(const TypePtr& p) {
+    if (p) h = std::max(h, p->height);
+  }
+  template <class T>
+  void add(const std::vector<T>& v) {
+    for (const T& x : v) add(x);
+  }
+  void add(const Param& p) { add(p.type); }
+  void add(const Binding& b) {
+    add(b.params);
+    add(b.return_type);
+    add(b.body);
+  }
+  void add(const MatchCase& c) {
+    add(c.pattern);
+    add(c.guard);
+    add(c.body);
+  }
+  void add(const ERecord::Field& f) { add(f.value); }
+  void add(const PRecord::Field& f) { add(f.pattern); }
+};
+
+// Nodes without children (and without an overload below) have height 1.
+template <class T>
+void children(Height&, const T&) {}
+
+void children(Height& x, const EInterp& n) { x.add(n.exprs); }
+void children(Height& x, const EField& n) { x.add(n.object); }
+void children(Height& x, const ELambda& n) { x.add(n.params), x.add(n.body); }
+void children(Height& x, const EApply& n) { x.add(n.fn), x.add(n.args); }
+void children(Height& x, const EUnary& n) { x.add(n.operand); }
+void children(Height& x, const EBinary& n) { x.add(n.lhs), x.add(n.rhs); }
+void children(Height& x, const EAssign& n) { x.add(n.target), x.add(n.value); }
+void children(Height& x, const ESeq& n) { x.add(n.exprs); }
+void children(Height& x, const EIf& n) {
+  x.add(n.cond), x.add(n.then_branch), x.add(n.else_branch);
+}
+void children(Height& x, const ELet& n) { x.add(n.binding), x.add(n.body); }
+void children(Height& x, const EMatch& n) { x.add(n.scrutinee), x.add(n.cases); }
+void children(Height& x, const ETuple& n) { x.add(n.elems); }
+void children(Height& x, const EList& n) { x.add(n.elems); }
+void children(Height& x, const ERecord& n) { x.add(n.base), x.add(n.fields); }
+void children(Height& x, const EAnnot& n) { x.add(n.expr), x.add(n.type); }
+void children(Height& x, const ELazy& n) { x.add(n.expr); }
+
+void children(Height& x, const PCon& n) { x.add(n.arg); }
+void children(Height& x, const PTuple& n) { x.add(n.elems); }
+void children(Height& x, const PList& n) { x.add(n.elems); }
+void children(Height& x, const PCons& n) { x.add(n.head), x.add(n.tail); }
+void children(Height& x, const PRecord& n) { x.add(n.fields); }
+void children(Height& x, const PAnnot& n) { x.add(n.pattern), x.add(n.type); }
+
+void children(Height& x, const TypeCon& n) { x.add(n.args); }
+void children(Height& x, const TypeFun& n) { x.add(n.from), x.add(n.to); }
+void children(Height& x, const TypeTuple& n) { x.add(n.elems); }
+
+template <class Node>
+uint32_t node_height(const Node& node) {
+  return std::visit(
+      [](const auto& n) {
+        Height x;
+        children(x, n);
+        return x.h + 1;
+      },
+      node);
+}
+
+// The height of a whole item.
+uint32_t item_height(const Item& item) {
+  Height x;
+  if (auto* let = std::get_if<ILet>(&item.node)) {
+    x.add(let->binding);
+  } else if (auto* type = std::get_if<IType>(&item.node)) {
+    for (const Variant& v : type->variants) x.add(v.arg);
+    for (const RecordField& f : type->fields) x.add(f.type);
+  } else if (auto* ex = std::get_if<IExpr>(&item.node)) {
+    x.add(ex->expr);
+  }
+  return x.h + 1;
+}
 
 // Returns from the current function with nullptr when `expr` gives a null pointer.
 #define ORCHID_TRY(var, expr) \
@@ -29,6 +124,7 @@ ExprPtr mk(Span span, T&& node) {
   auto e = std::make_unique<Expr>();
   e->span = span;
   e->node = std::forward<T>(node);
+  e->height = node_height(e->node);
   return e;
 }
 template <class T>
@@ -36,6 +132,7 @@ PatternPtr mkp(Span span, T&& node) {
   auto p = std::make_unique<Pattern>();
   p->span = span;
   p->node = std::forward<T>(node);
+  p->height = node_height(p->node);
   return p;
 }
 template <class T>
@@ -43,6 +140,7 @@ TypePtr mkt(Span span, T&& node) {
   auto t = std::make_unique<Type>();
   t->span = span;
   t->node = std::forward<T>(node);
+  t->height = node_height(t->node);
   return t;
 }
 
@@ -50,6 +148,7 @@ TypePtr mkt(Span span, T&& node) {
 ExprPtr make_apply(ExprPtr fn, ExprPtr arg) {
   Span span = cover(fn->span, arg->span);
   if (auto* app = std::get_if<EApply>(&fn->node)) {
+    fn->height = std::max(fn->height, arg->height + 1);
     app->args.push_back(std::move(arg));
     fn->span = span;
     return fn;
@@ -163,6 +262,10 @@ class Parser {
       if (accept(K::SemiSemi)) continue;  // an extra ';;' does no harm
       size_t before = pos_;
       std::optional<Item> item = parse_item();
+      if (item && item_height(*item) > kMaxHeight) {
+        too_tall(item->span);  // nested chains can add up to a tall tree
+        item.reset();
+      }
       if (item) {
         program.items.push_back(std::move(*item));
         if (!accept(K::SemiSemi) && !check(K::Eof)) {
@@ -183,6 +286,7 @@ class Parser {
       error_expected("the end of the expression");
       return nullptr;
     }
+    if (e && e->height > kMaxHeight) return too_tall(e->span);
     return e;
   }
 
@@ -276,6 +380,13 @@ class Parser {
     }
     ~DepthGuard() { --p.depth_; }
   };
+
+  // Reports a tree that is too tall. The caller returns the null pointer that this gives.
+  std::nullptr_t too_tall(const Span& span) {
+    error(span, "this has too many levels to parse (the limit is " + std::to_string(kMaxHeight) +
+                    "); split it into smaller parts");
+    return nullptr;
+  }
 
   // ---------- Items ----------
 
@@ -463,11 +574,8 @@ class Parser {
   TypePtr parse_app_type() {
     Span start = cur().span;
     ORCHID_TRY(type, parse_atom_type());
-    for (int chain = 0;; ++chain) {
-      if (chain > kMaxChain) {
-        error(cur().span, "this type is too long to parse");
-        return nullptr;
-      }
+    for (;;) {
+      if (type->height > kMaxHeight) return too_tall(type->span);
       TypeCon con;
       if (check(K::Ident)) {
         con.name = std::string(advance().lexeme);
@@ -639,10 +747,7 @@ class Parser {
     for (;;) {
       OpInfo info;
       if (!binary_op_info(cur().kind, info) || info.prec < min_prec) break;
-      if (++chain > kMaxChain) {
-        error(cur().span, "this chain of operators is too long to parse");
-        return nullptr;
-      }
+      if (lhs->height > kMaxHeight) return too_tall(lhs->span);
       K op = advance().kind;
       ORCHID_TRY(rhs, parse_binary(info.right ? info.prec : info.prec + 1));
       lhs = combine(op, std::move(lhs), std::move(rhs));
@@ -723,10 +828,7 @@ class Parser {
     ORCHID_TRY(e, parse_atom());
     int chain = 0;
     while (check(K::Dot)) {
-      if (++chain > kMaxChain) {
-        error(cur().span, "this chain of field accesses is too long to parse");
-        return nullptr;
-      }
+      if (e->height > kMaxHeight) return too_tall(e->span);
       advance();
       if (!check(K::Ident)) {
         error_expected("a field name (field names start with a lowercase letter)");
