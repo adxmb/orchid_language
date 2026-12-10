@@ -41,6 +41,7 @@ add_library(orchid_lib
   src/lexer.cpp
   src/ast_dump.cpp
   src/parser.cpp
+  src/resolver.cpp
 )
 add_library(orchid::orchid ALIAS orchid_lib)
 set_target_properties(orchid_lib PROPERTIES OUTPUT_NAME orchid)
@@ -53,6 +54,8 @@ if(ORCHID_BUILD_TOOLS)
   target_link_libraries(lexdump PRIVATE orchid::orchid orchid_options)
   add_executable(parsedump tools/parsedump.cpp)
   target_link_libraries(parsedump PRIVATE orchid::orchid orchid_options)
+  add_executable(orchidcheck tools/orchidcheck.cpp)
+  target_link_libraries(orchidcheck PRIVATE orchid::orchid orchid_options)
 endif()
 
 if(ORCHID_BUILD_TESTS)
@@ -68,4 +71,9 @@ if(ORCHID_BUILD_TESTS)
     target_link_options(parser_tests PRIVATE /STACK:8388608)
   endif()
   add_test(NAME parser_tests COMMAND parser_tests)
+  add_executable(resolver_tests tests/resolver_tests.cpp)
+  target_link_libraries(resolver_tests PRIVATE orchid::orchid orchid_options)
+  add_test(NAME resolver_tests COMMAND resolver_tests)
+  # The check tool must accept the example program.
+  add_test(NAME example_checks COMMAND orchidcheck ${CMAKE_CURRENT_SOURCE_DIR}/examples/geometry.orch)
 endif()
