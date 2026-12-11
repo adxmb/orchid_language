@@ -629,6 +629,49 @@ TEST(host_can_call_script_functions) {
   CHECK(interp.failed());
 }
 
+TEST(a_failed_host_call_does_not_break_later_calls) {
+  Interpreter interp;
+  CHECK(interp.run("let bad x = x / 0;; let good x = x + 1;;").ok());
+  Value bad = *interp.global("bad");
+  Value good = *interp.global("good");
+
+  interp.call(bad, {Value::integer(1)});
+  CHECK(interp.failed());
+  std::optional<RuntimeError> e = interp.take_error();
+  CHECK(e.has_value());
+  CHECK(e.has_value() && contains(e->message, "division by zero"));
+  CHECK(e.has_value() && e->trace.size() == 1);
+  CHECK(e.has_value() && e->trace.size() == 1 && e->trace[0].function == "bad");
+  CHECK(!interp.failed());
+  CHECK(!interp.take_error().has_value());  // the error was taken
+
+  CHECK_EQ(show_value(interp.call(good, {Value::integer(1)})), "2");
+  CHECK(!interp.failed());
+
+  // The host does not read the error: the next call still starts clean.
+  interp.call(bad, {Value::integer(1)});
+  CHECK(interp.failed());
+  CHECK_EQ(show_value(interp.call(good, {Value::integer(10)})), "11");
+  CHECK(!interp.failed());
+
+  // `force` works in the same way.
+  CHECK(interp.run("let t = lazy (1 / 0);;").ok());
+  interp.force(*interp.global("t"));
+  CHECK(interp.failed());
+  std::optional<RuntimeError> fe = interp.take_error();
+  CHECK(fe.has_value() && contains(fe->message, "division by zero"));
+  CHECK_EQ(show_value(interp.call(good, {Value::integer(2)})), "3");
+}
+
+TEST(an_error_in_a_callback_from_a_builtin_is_kept) {
+  Interpreter interp;
+  RunResult r = interp.run("List.map (fn x -> 10 / x) [1, 0, 2];;");
+  CHECK(r.error.has_value());
+  CHECK(r.error.has_value() && contains(r.error->message, "division by zero"));
+  // The first error stays, and the next run starts clean.
+  CHECK_EQ(show_value(interp.run("List.map (fn x -> 10 / x) [1, 2];;").value), "[10, 5]");
+}
+
 TEST(resolver_names_match_the_interpreter) {
   Interpreter interp;
   ResolveOptions have = interp.resolve_options();

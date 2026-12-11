@@ -47,7 +47,10 @@ add_library(orchid_lib
   src/builtins.cpp
 )
 add_library(orchid::orchid ALIAS orchid_lib)
-set_target_properties(orchid_lib PROPERTIES OUTPUT_NAME orchid)
+# The library file is called orchid, and so is the `orchid` program. On MSVC both would write
+# `orchid.pdb` into the same folder, and a parallel build can fail with LNK1201. Give the
+# library's compiler PDB a different name.
+set_target_properties(orchid_lib PROPERTIES OUTPUT_NAME orchid COMPILE_PDB_NAME orchid_lib)
 target_include_directories(orchid_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(orchid_lib PUBLIC cxx_std_17)
 target_link_libraries(orchid_lib PRIVATE orchid_options)

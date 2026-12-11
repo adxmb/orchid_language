@@ -97,13 +97,19 @@ class Interpreter {
                               BuiltinFn fn);
   std::optional<Value> global(const std::string& name) const;
 
-  // Calls a function value. When there is an error, `failed()` is true and the result is unit.
+  // Calls a function value. When there is an error, the result is unit and `failed()` is
+  // true. Read the error with `take_error()`. Each call from the host starts clean: an
+  // error from an earlier call does not affect it. (A built-in function that calls `call`
+  // while a script runs does not clear anything. The first error stays.)
   Value call(const Value& fn, std::vector<Value> args);
-  // Forces a lazy value. A value that is not lazy is returned as it is.
+  // Forces a lazy value. A value that is not lazy is returned as it is. Errors work as in `call`.
   Value force(const Value& value);
   // Reports a runtime error at the place of the current call. Only the first error counts.
   void fail(std::string message);
   bool failed() const;
+  // Returns the error of the last `call` or `force` (with its message, position, and stack
+  // trace) and clears it. Returns nothing when there was no error.
+  std::optional<RuntimeError> take_error();
   // Writes text to the output of `print`.
   void write(std::string_view text);
 
