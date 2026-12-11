@@ -743,7 +743,6 @@ class Parser {
     DepthGuard guard(*this);
     if (guard.too_deep) return nullptr;
     ORCHID_TRY(lhs, parse_prefix());
-    int chain = 0;
     for (;;) {
       OpInfo info;
       if (!binary_op_info(cur().kind, info) || info.prec < min_prec) break;
@@ -826,7 +825,6 @@ class Parser {
   ExprPtr parse_postfix() {
     Span start = cur().span;
     ORCHID_TRY(e, parse_atom());
-    int chain = 0;
     while (check(K::Dot)) {
       if (e->height > kMaxHeight) return too_tall(e->span);
       advance();
