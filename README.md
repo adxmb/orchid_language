@@ -197,6 +197,7 @@ The resolver does not modify the tree. It performs checks and reports errors wit
 - **Types are not checked yet.** Annotations are parsed and checked by the resolver, but the interpreter ignores them. A type checker is a later stage.
 - **Errors** carry the line and column of the code that failed, and a stack trace. A tail call replaces its frame in the trace.
 - **Stack limit.** The interpreter counts the stack it uses. When a script nests too deeply, it gives an error, not a crash (`Limits::max_stack_bytes`, 512 KB by default). The host stack must be clearly larger than this budget. The `orchid` tool starts the interpreter with a bigger budget.
+- **Host calls.** `call` and `force` start clean each time. After an error, the result is unit and `failed()` is true. `take_error()` returns the message, position, and stack trace, and clears the error.
 - **Memory** is not limited. `List.range` makes at most 10,000,000 items.
 - **Reference cycles leak.** Values are counted by reference, so a cycle made with `ref` (a ref that holds a function that holds the ref) is never freed. Break the cycle by hand, or keep such values for the life of the program. A later stage may add a cycle collector.
 - **Values must not live longer than their interpreter.** A `Value` that the host keeps after the `Interpreter` is destroyed may point to freed program text.

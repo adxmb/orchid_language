@@ -148,7 +148,13 @@ struct Interpreter::Impl {
   struct EntryScope {
     Impl& m;
     explicit EntryScope(Impl& impl) : m(impl) {
-      if (m.entries++ == 0) m.stack_base = stack_position();
+      if (m.entries++ == 0) {
+        m.stack_base = stack_position();
+        // A new outermost call starts clean. An error from an earlier call is gone, unless
+        // the host read it with `take_error()` first.
+        m.error.reset();
+        m.frames.clear();
+      }
     }
     ~EntryScope() { --m.entries; }
   };
@@ -939,6 +945,11 @@ Value Interpreter::force(const Value& value) {
 
 void Interpreter::fail(std::string message) { impl_->fail(impl_->call_span, std::move(message)); }
 bool Interpreter::failed() const { return impl_->error.has_value(); }
+std::optional<RuntimeError> Interpreter::take_error() {
+  std::optional<RuntimeError> e = std::move(impl_->error);
+  impl_->error.reset();
+  return e;
+}
 void Interpreter::write(std::string_view text) { impl_->out(text); }
 
 void print_runtime_error(std::ostream& out, std::string_view filename, std::string_view source,
