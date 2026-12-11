@@ -1,10 +1,10 @@
 # Orchid
 
-**A gradually typed, ML-style scripting language for C++ applications.**
+**A gradually typed, ML-style programming language with strong C++ integration.**
 
-Script your C++ programme with pattern matching and optional types. Calls to the host API are checked even in untyped scripts, and code reloads whilst the programme is running.
+Orchid works as a standalone language, and it also embeds in C++ programs. Both uses share one implementation. It has pattern matching, first-class functions and optional type annotations. Type inference and a typed C++ host API are planned.
 
-> Status: early development. The lexer, the parser, the name resolver, and a tree-walking interpreter are complete. Next: the host API (typed C++ binding).
+> Status: early development. This README separates what exists today from what is planned. See [Status](#status).
 
 ```ocaml
 type shape =
@@ -22,21 +22,44 @@ let total (shapes : shape list) : float =
 print "Total area: ${total [Circle 1.0, Rect (2.0, 3.0)]}";;
 ```
 
+## Status
+
+| Area                                                              | State                            |
+| ----------------------------------------------------------------- | -------------------------------- |
+| Lexer, parser, syntax tree                                        | Implemented                      |
+| Name resolver (names, constructors, type names and arities)       | Implemented                      |
+| Tree-walking interpreter                                          | Implemented                      |
+| `orchid` program runner                                           | Implemented                      |
+| C++ host functions without types (`define_function`, `call`)      | Implemented                      |
+| Standard library                                                  | Small: `print`, `List`, `String` |
+| Typed host API (types from C++ signatures)                        | Planned, next                    |
+| Type checker: annotations first, then inference                   | Planned                          |
+| Blame for typed/untyped boundaries                                | Planned                          |
+| Standalone programs: file I/O, arguments, modules, larger library | Planned                          |
+| Bytecode VM, hot reload                                           | Planned                          |
+
+Type annotations are parsed and their names are checked, but the interpreter does not check types yet.
+
 ## Goals
 
-1. **Easy C++ integration.** A small API for registering C++ functions, converting values and calling Orchid code. Adding Orchid to a CMake project takes just a few lines.
-2. **Types that grow with the code.** Scripts work without type annotations. Add types wherever they are useful, one function or module at a time.
-3. **A typed host API.** The types of registered C++ functions are derived from their C++ signatures. Incorrect calls to the host fail when the script is loaded, not at run time.
-4. **Errors that identify the correct code.** When untyped code passes an incorrect value to typed code, the error points to the script line that caused it.
-5. **Hot reloading.** State is explicit (`ref` and `let mut`), allowing the runtime to preserve state and replace code whilst the host programme is running.
-6. **Safe by default.** Scripts can only perform the I/O that the host makes available to them.
-7. **Fast start-up and a small runtime.** A bytecode VM, rather than a native compiler.
+These describe the direction. The Status table shows what exists today.
+
+1. **A standalone language.** Orchid must work without C++. Developers can build applications, tools and automation with it.
+2. **Strong C++ integration.** A small API for registering C++ functions, converting values and calling Orchid code. Embedding is a major feature, not a requirement. The standalone and embedded uses share the same language implementation.
+3. **ML-style syntax and functional features.** Pattern matching, first-class functions, immutable data by default, and explicit mutable state.
+4. **Types that grow with the code.** Type inference, optional annotations and gradual typing. Programs work without annotations. Add types wherever they are useful.
+5. **A typed host API.** The types of registered C++ functions are derived from their C++ signatures. Incorrect calls to the host fail when the script is loaded, not at run time.
+6. **Errors that identify the correct code.** When untyped code passes an incorrect value to typed code, the error points to the script line that caused it.
+7. **A practical standard library**, built up over time.
+8. **Safe by default when embedded.** A script can only perform the I/O that the host makes available to it. The `orchid` program adds file and process access for standalone programs.
+9. **Hot reloading.** State is explicit (`ref` and `let mut`), allowing the runtime to preserve state and replace code while the host programme is running.
+10. **Fast start-up and a small runtime.** A bytecode VM, rather than a native compiler.
 
 ## Non-goals
 
-- **Replacing OCaml, F# or Haskell** as general-purpose languages.
-- **Maximum performance.** Orchid aims to be fast enough for scripting, like Lua. An LLVM back end is not planned.
-- **A large standard library.** The host programme provides most of the functions.
+- **Matching OCaml, F# or Haskell feature for feature.**
+- **Maximum performance.** Orchid aims to be fast enough for scripts, tools and applications, like Lua. An LLVM back end is not planned.
+- **A large standard library from the start.** The library grows in small steps.
 - **Lazy evaluation by default.** Evaluation is strict. Use `lazy` and `force` where laziness is required.
 - **Purity.** Side effects are allowed, as in OCaml.
 
