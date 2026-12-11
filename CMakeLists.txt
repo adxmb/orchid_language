@@ -42,6 +42,9 @@ add_library(orchid_lib
   src/ast_dump.cpp
   src/parser.cpp
   src/resolver.cpp
+  src/value.cpp
+  src/interpreter.cpp
+  src/builtins.cpp
 )
 add_library(orchid::orchid ALIAS orchid_lib)
 set_target_properties(orchid_lib PROPERTIES OUTPUT_NAME orchid)
@@ -56,6 +59,11 @@ if(ORCHID_BUILD_TOOLS)
   target_link_libraries(parsedump PRIVATE orchid::orchid orchid_options)
   add_executable(orchidcheck tools/orchidcheck.cpp)
   target_link_libraries(orchidcheck PRIVATE orchid::orchid orchid_options)
+  add_executable(orchid tools/orchid.cpp)
+  target_link_libraries(orchid PRIVATE orchid::orchid orchid_options)
+  if(MSVC)
+    target_link_options(orchid PRIVATE /STACK:67108864)  # 64 MB, see tools/orchid.cpp
+  endif()
 endif()
 
 if(ORCHID_BUILD_TESTS)
@@ -74,6 +82,16 @@ if(ORCHID_BUILD_TESTS)
   add_executable(resolver_tests tests/resolver_tests.cpp)
   target_link_libraries(resolver_tests PRIVATE orchid::orchid orchid_options)
   add_test(NAME resolver_tests COMMAND resolver_tests)
+  add_executable(interpreter_tests tests/interpreter_tests.cpp)
+  target_link_libraries(interpreter_tests PRIVATE orchid::orchid orchid_options)
+  if(MSVC)
+    target_link_options(interpreter_tests PRIVATE /STACK:8388608)
+  endif()
+  add_test(NAME interpreter_tests COMMAND interpreter_tests)
+  # The interpreter must run the example program and print the right result.
+  add_test(NAME example_runs COMMAND orchid ${CMAKE_CURRENT_SOURCE_DIR}/examples/people.orch)
+  set_tests_properties(example_runs PROPERTIES
+    PASS_REGULAR_EXPRESSION "adult: Cy.*Total area: 9.0.*\\[20, 40\\].*Sum: 499500")
   # The check tool must accept the example program.
   add_test(NAME example_checks COMMAND orchidcheck ${CMAKE_CURRENT_SOURCE_DIR}/examples/geometry.orch)
 endif()

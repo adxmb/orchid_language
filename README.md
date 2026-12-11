@@ -4,7 +4,7 @@
 
 Script your C++ programme with pattern matching and optional types. Calls to the host API are checked even in untyped scripts, and code reloads whilst the programme is running.
 
-> Status: early development. The lexer, parser and name resolver are complete. Next: an interpreter.
+> Status: early development. The lexer, the parser, the name resolver, and a tree-walking interpreter are complete. Next: the host API (typed C++ binding).
 
 ```ocaml
 type shape =
@@ -91,23 +91,34 @@ echo 'let x = 1 + 2 * 3;;' | ./build/parsedump     # (def x () (+ 1 (* 2 3)))
 echo 'let total = 1;; let y = totl;;' | ./build/orchidcheck
 ```
 
+`orchid` runs a program. It prints errors to the standard error stream, with a stack trace for run-time errors. The exit code is 0 for success and 1 for an error:
+
+```sh
+./build/orchid examples/people.orch
+echo 'print (List.sum [1, 2, 3]);;' | ./build/orchid
+```
+
 ## Layout
 
-| Path                             | Contents                                                       |
-| -------------------------------- | -------------------------------------------------------------- |
-| `include/orchid/token.hpp`       | Token kinds, `Span` (source position), `Token`                 |
-| `include/orchid/lexer.hpp`       | `lex(source)` returns tokens and diagnostics                   |
-| `include/orchid/ast.hpp`         | Syntax tree: types, patterns, expressions, items               |
-| `include/orchid/parser.hpp`      | `parse(source)` returns a programme and diagnostics            |
-| `include/orchid/resolver.hpp`    | `resolve(program)` checks names, constructors and types        |
-| `tools/orchidcheck.cpp`          | Syntax and name checker                                        |
-| `tests/`                         | Lexer, parser and resolver tests (small built-in test harness) |
-| `include/orchid/diagnostics.hpp` | `Diagnostic`, `Severity` and the error printer                 |
-| `src/`                           | Implementation                                                 |
-| `tools/lexdump.cpp`              | Token-dump tool                                                |
-| `tools/parsedump.cpp`            | Syntax-tree dump tool                                          |
-| `tests/`                         | Lexer and parser tests (small built-in test harness)           |
-| `examples/geometry.orch`         | Example programme that uses all syntax                         |
+| Path                             | Contents                                                                     |
+| -------------------------------- | ---------------------------------------------------------------------------- |
+| `include/orchid/token.hpp`       | Token kinds, `Span` (source position), `Token`                               |
+| `include/orchid/lexer.hpp`       | `lex(source)` returns tokens and diagnostics                                 |
+| `include/orchid/ast.hpp`         | Syntax tree: types, patterns, expressions, items                             |
+| `include/orchid/parser.hpp`      | `parse(source)` returns a programme and diagnostics                          |
+| `include/orchid/resolver.hpp`    | `resolve(program)` checks names, constructors and types                      |
+| `tools/orchidcheck.cpp`          | Syntax and name checker                                                      |
+| `tests/`                         | Lexer, parser and resolver tests (small built-in test harness)               |
+| `include/orchid/value.hpp`       | `Value`: the run-time values, and how to print and compare them              |
+| `include/orchid/interpreter.hpp` | `Interpreter`: run a program, define host functions, call script functions   |
+| `tools/orchid.cpp`               | Program runner                                                               |
+| `examples/people.orch`           | Example program that the interpreter runs                                    |
+| `include/orchid/diagnostics.hpp` | `Diagnostic`, `Severity` and the error printer                               |
+| `src/`                           | Implementation                                                               |
+| `tools/lexdump.cpp`              | Token-dump tool                                                              |
+| `tools/parsedump.cpp`            | Syntax-tree dump tool                                                        |
+| `tests/`                         | Lexer, parser, resolver, and interpreter tests (small built-in test harness) |
+| `examples/geometry.orch`         | Example programme that uses all syntax                                       |
 
 Source files use the `.orch` extension.
 
@@ -148,3 +159,22 @@ The resolver does not modify the tree. It performs checks and reports errors wit
 - **`:=`:** the left-hand side must be a variable or a field, not a function.
 - **Types:** names and the number of type arguments are checked (`int list`, `(int, string) result`). In a `type` declaration, every type variable must be a parameter.
 - **Modules:** `List.map` does not require an `import`. `import` checks that the module exists. Repeated `import` statements produce a warning.
+
+## Interpreter rules
+
+`Interpreter::run(source)` parses, resolves, and then runs the program. If there is a syntax or name error, nothing runs. Globals stay between calls to `run`, so a host can load a file and then call its functions.
+
+- **Strict evaluation.** `lazy e` makes a value that runs `e` once, when it is first forced. A lazy value that needs itself is an error.
+- **Numbers.** `int` is 64 bits. An overflow is a run-time error and does not wrap. `int / int` is integer division (it rounds toward zero). A mix of `int` and `float` gives a `float`. `==` compares `1` and `1.0` as equal.
+- **Equality** is structural, for all values except functions and lazy values. Comparing those is an error.
+- **Tail calls.** A call in tail position (the end of a function, `if`, `match`, `let`, or `;`) does not use stack. A loop of a million steps is fine. The right side of `&&` and `||` is not a tail position.
+- **Top-level functions** are created first, so they can call each other in any order. Other top-level items run in order.
+- **Partial application.** `add 1` gives a function that waits for the next argument. Too many arguments call the result of the function.
+- **`print`** writes its argument and a new line. A string prints as plain text. Other values print as source code, for example `Some 1` or `["a", "b"]`.
+- **Types are not checked yet.** Annotations are parsed and checked by the resolver, but the interpreter ignores them. A type checker is a later stage.
+- **Errors** carry the line and column of the code that failed, and a stack trace. A tail call replaces its frame in the trace.
+- **Stack limit.** The interpreter counts the stack it uses. When a script nests too deeply, it gives an error, not a crash (`Limits::max_stack_bytes`, 512 KB by default). The host stack must be clearly larger than this budget. The `orchid` tool starts the interpreter with a bigger budget.
+- **Memory** is not limited. `List.range` makes at most 10,000,000 items.
+- **Reference cycles leak.** Values are counted by reference, so a cycle made with `ref` (a ref that holds a function that holds the ref) is never freed. Break the cycle by hand, or keep such values for the life of the program. A later stage may add a cycle collector.
+- **Values must not live longer than their interpreter.** A `Value` that the host keeps after the `Interpreter` is destroyed may point to freed program text.
+- **Standard library.** Built-in names are `print`, `ref`, `force`, `ignore`, `fst`, `snd`, `failwith`, and the modules `List` (`map filter iter fold sum range length rev head tail append`) and `String` (`length upper lower split join contains trim`). The resolver's list of names and the interpreter's list must be equal. A test checks this.
