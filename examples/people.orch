@@ -1,0 +1,39 @@
+// Run this file with:  orchid examples/people.orch
+
+import List;;
+
+type shape =
+  | Circle of float
+  | Rect of float * float;;
+
+type person = { name : string, age : int };;
+
+let area (s : shape) : float =
+  match s with
+  | Circle r -> 3.0 * r * r
+  | Rect (w, h) -> w * h;;
+
+let find_adult (people : person list) : person? =
+  match people with
+  | [] -> None
+  | p :: rest -> if p.age >= 18 then Some p else find_adult rest;;
+
+let people = [{ name = "Bo", age = 9 }, { name = "Cy", age = 40 }];;
+match find_adult people with
+| Some p -> print "adult: ${p.name}"
+| None -> print "no adult";;
+
+let mut total = 0.0;;
+let shapes = [Circle 1.0, Rect (2.0, 3.0)];;
+List.iter (fn s -> total := total + area s) shapes;;
+print "Total area: ${total}";;
+
+let result =
+  [1, 2, 3, 4, 5]
+  |> List.filter (fn x -> x mod 2 == 0)
+  |> List.map (fn x -> x * 10);;
+print result;;
+
+// A lazy value runs once, and only when it is forced.
+let big = lazy (List.sum (List.range 1 1000));;
+if result <> [] then print "Sum: ${force big}";;
