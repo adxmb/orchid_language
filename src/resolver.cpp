@@ -69,7 +69,7 @@ std::string join(const std::vector<std::string>& path) {
 const std::unordered_map<std::string, size_t>& builtin_types() {
   static const std::unordered_map<std::string, size_t> table = {
       {"int", 0}, {"float", 0}, {"number", 0}, {"string", 0}, {"bool", 0},   {"unit", 0},
-      {"dyn", 0}, {"list", 1},  {"option", 1}, {"ref", 1},    {"result", 2},
+      {"dyn", 0}, {"list", 1},  {"option", 1}, {"ref", 1},    {"result", 2}, {"thunk", 1},
   };
   return table;
 }

@@ -186,4 +186,158 @@ std::string to_string(const Ty& t) { return Printer().text(t); }
 
 std::string to_string(const Scheme& s) { return s.type ? to_string(*s.type) : "?"; }
 
+// ---------- Declared types ----------
+
+TypeEnv::TypeEnv() {
+  auto builtin = [this](const char* name, size_t arity) {
+    TypeDef def;
+    def.name = name;
+    def.arity = arity;
+    def.is_builtin = true;
+    types_.emplace(def.name, std::move(def));
+  };
+  builtin("unit", 0);
+  builtin("bool", 0);
+  builtin("string", 0);
+  builtin("int", 0);
+  builtin("float", 0);
+  builtin("number", 0);
+  builtin("dyn", 0);
+  builtin("list", 1);
+  builtin("option", 1);
+  builtin("ref", 1);
+  builtin("thunk", 1);
+  builtin("result", 2);
+
+  auto constructor = [this](const char* name, const char* type_name, bool has_arg, TyPtr arg,
+                            TyPtr made, std::vector<uint32_t> vars) {
+    ConstructorInfo info;
+    info.name = name;
+    info.type_name = type_name;
+    info.has_arg = has_arg;
+    info.scheme = Scheme{std::move(vars), has_arg ? Ty::fun(std::move(arg), made) : made};
+    constructors_.emplace(info.name, std::move(info));
+  };
+  TyPtr a = Ty::variable(0);
+  TyPtr b = Ty::variable(1);
+  constructor("None", "option", false, nullptr, Ty::option(a), {0});
+  constructor("Some", "option", true, a, Ty::option(a), {0});
+  constructor("Ok", "result", true, a, Ty::result(a, b), {0, 1});
+  constructor("Error", "result", true, b, Ty::result(a, b), {0, 1});
+}
+
+bool TypeEnv::add_type(TypeDef def) {
+  if (types_.count(def.name) > 0) return false;
+  for (const auto& v : def.variants)
+    if (constructors_.count(v.name) > 0) return false;
+  // The constructors of `type ('a, 'b) t = A of 'a | B`: A : 'a -> ('a, 'b) t, B : ('a, 'b) t.
+  std::vector<uint32_t> vars;
+  std::vector<TyPtr> params;
+  for (size_t i = 0; i < def.arity; ++i) {
+    vars.push_back(static_cast<uint32_t>(i));
+    params.push_back(Ty::variable(static_cast<uint32_t>(i)));
+  }
+  TyPtr made = Ty::con(def.name, params);
+  for (const auto& v : def.variants) {
+    ConstructorInfo info;
+    info.name = v.name;
+    info.type_name = def.name;
+    info.has_arg = v.arg != nullptr;
+    info.scheme = Scheme{vars, v.arg ? Ty::fun(v.arg, made) : made};
+    constructors_.emplace(info.name, std::move(info));
+  }
+  std::string name = def.name;
+  types_.emplace(std::move(name), std::move(def));
+  return true;
+}
+
+const TypeDef* TypeEnv::find_type(std::string_view name) const {
+  auto it = types_.find(name);
+  return it == types_.end() ? nullptr : &it->second;
+}
+
+const ConstructorInfo* TypeEnv::find_constructor(std::string_view name) const {
+  auto it = constructors_.find(name);
+  return it == constructors_.end() ? nullptr : &it->second;
+}
+
+// ---------- Unification (only `fresh` so far) ----------
+
+TyPtr Unifier::fresh() {
+  bindings_.push_back(nullptr);
+  return Ty::variable(static_cast<uint32_t>(bindings_.size() - 1));
+}
+
+// ---------- From syntax ----------
+
+namespace {
+
+std::optional<Prim> builtin_prim(std::string_view name) {
+  if (name == "unit") return Prim::Unit;
+  if (name == "bool") return Prim::Bool;
+  if (name == "string") return Prim::String;
+  if (name == "int") return Prim::Int;
+  if (name == "float") return Prim::Float;
+  if (name == "number") return Prim::Number;
+  return std::nullopt;
+}
+
+std::string plural(size_t n, const char* word) {
+  return std::to_string(n) + " " + word + (n == 1 ? "" : "s");
+}
+
+void report(std::vector<Diagnostic>& out, const Span& span, std::string message) {
+  Diagnostic d;
+  d.severity = Severity::Error;
+  d.span = span;
+  d.message = std::move(message);
+  out.push_back(std::move(d));
+}
+
+}  // namespace
+
+TyPtr from_syntax(const ast::Type& type, const TypeEnv& env, Unifier& unifier, TyVarNames& vars,
+                  std::vector<Diagnostic>& diagnostics) {
+  if (const auto* var = std::get_if<ast::TypeVar>(&type.node)) {
+    auto it = vars.find(var->name);
+    if (it != vars.end()) return it->second;
+    TyPtr v = unifier.fresh();
+    vars.emplace(var->name, v);
+    return v;
+  }
+  if (const auto* fun = std::get_if<ast::TypeFun>(&type.node)) {
+    TyPtr from = from_syntax(*fun->from, env, unifier, vars, diagnostics);
+    TyPtr to = from_syntax(*fun->to, env, unifier, vars, diagnostics);
+    return Ty::fun(std::move(from), std::move(to));
+  }
+  if (const auto* tuple = std::get_if<ast::TypeTuple>(&type.node)) {
+    std::vector<TyPtr> elems;
+    for (const auto& e : tuple->elems)
+      elems.push_back(from_syntax(*e, env, unifier, vars, diagnostics));
+    return Ty::tuple(std::move(elems));
+  }
+
+  const auto& con = std::get<ast::TypeCon>(type.node);
+  // Convert the arguments first, so that errors inside them are reported too.
+  std::vector<TyPtr> args;
+  for (const auto& a : con.args) args.push_back(from_syntax(*a, env, unifier, vars, diagnostics));
+
+  const TypeDef* def = env.find_type(con.name);
+  if (def == nullptr) {
+    report(diagnostics, type.span, "unknown type '" + con.name + "'");
+    return Ty::dyn();
+  }
+  if (def->arity != args.size()) {
+    report(diagnostics, type.span,
+           "the type '" + con.name + "' takes " + plural(def->arity, "type argument") +
+               ", but it has " + std::to_string(args.size()));
+    return Ty::dyn();
+  }
+  if (def->is_builtin) {
+    if (con.name == "dyn") return Ty::dyn();
+    if (auto p = builtin_prim(con.name)) return Ty::prim(*p);
+  }
+  return Ty::con(con.name, std::move(args));
+}
+
 }  // namespace orchid

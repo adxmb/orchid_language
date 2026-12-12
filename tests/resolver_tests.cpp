@@ -280,6 +280,7 @@ TEST(a_field_cannot_be_used_twice_in_a_record) {
 TEST(known_types_are_accepted) {
   CHECK(ok("let a : int = 1;;"));
   CHECK(ok("let a : int list = [];;"));
+  CHECK(ok("let a : int thunk = lazy 1;;"));
   CHECK(ok("let a : 'a option = None;;"));
   CHECK(ok("let a : int? = None;;"));
   CHECK(ok("let f (x : number) : dyn = x;;"));
