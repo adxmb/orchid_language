@@ -42,6 +42,7 @@ add_library(orchid_lib
   src/ast_dump.cpp
   src/parser.cpp
   src/resolver.cpp
+  src/types.cpp
   src/value.cpp
   src/interpreter.cpp
   src/builtins.cpp
@@ -85,6 +86,9 @@ if(ORCHID_BUILD_TESTS)
   add_executable(resolver_tests tests/resolver_tests.cpp)
   target_link_libraries(resolver_tests PRIVATE orchid::orchid orchid_options)
   add_test(NAME resolver_tests COMMAND resolver_tests)
+  add_executable(types_tests tests/types_tests.cpp)
+  target_link_libraries(types_tests PRIVATE orchid::orchid orchid_options)
+  add_test(NAME types_tests COMMAND types_tests)
   add_executable(interpreter_tests tests/interpreter_tests.cpp)
   target_link_libraries(interpreter_tests PRIVATE orchid::orchid orchid_options)
   if(MSVC)
