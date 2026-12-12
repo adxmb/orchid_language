@@ -307,4 +307,175 @@ TEST(from_syntax_reports_errors_and_gives_dyn) {
   CHECK_EQ(to_string(*t), "dyn -> dyn list");
 }
 
+// ---------- compatible ----------
+
+namespace {
+Compat comp(const TyPtr& from, const TyPtr& to) { return compatible(*from, *to); }
+}  // namespace
+
+TEST(compatible_dyn_matches_everything) {
+  CHECK(comp(Ty::integer(), Ty::dyn()) == Compat::Yes);
+  CHECK(comp(Ty::dyn(), Ty::dyn()) == Compat::Yes);
+  CHECK(comp(Ty::dyn(), Ty::integer()) == Compat::NeedsCheck);
+  CHECK(comp(Ty::dyn(), Ty::list(Ty::string())) == Compat::NeedsCheck);
+  CHECK(comp(Ty::list(Ty::dyn()), Ty::list(Ty::integer())) == Compat::NeedsCheck);
+}
+
+TEST(compatible_numbers) {
+  CHECK(comp(Ty::integer(), Ty::integer()) == Compat::Yes);
+  CHECK(comp(Ty::integer(), Ty::number()) == Compat::Yes);
+  CHECK(comp(Ty::real(), Ty::number()) == Compat::Yes);
+  CHECK(comp(Ty::number(), Ty::integer()) == Compat::NeedsCheck);
+  CHECK(comp(Ty::number(), Ty::real()) == Compat::NeedsCheck);
+  CHECK(comp(Ty::integer(), Ty::real()) == Compat::Yes);  // widening
+  CHECK(comp(Ty::real(), Ty::integer()) == Compat::No);   // needs an explicit cast
+  CHECK(comp(Ty::integer(), Ty::string()) == Compat::No);
+  CHECK(comp(Ty::boolean(), Ty::integer()) == Compat::No);
+}
+
+TEST(compatible_widening_is_for_plain_values_only) {
+  CHECK(comp(Ty::list(Ty::integer()), Ty::list(Ty::real())) == Compat::No);
+  CHECK(comp(Ty::tuple({Ty::integer(), Ty::string()}), Ty::tuple({Ty::real(), Ty::string()})) ==
+        Compat::No);
+  CHECK(comp(Ty::list(Ty::integer()), Ty::list(Ty::number())) == Compat::Yes);
+}
+
+TEST(compatible_constructed_types) {
+  CHECK(comp(Ty::list(Ty::integer()), Ty::list(Ty::integer())) == Compat::Yes);
+  CHECK(comp(Ty::list(Ty::integer()), Ty::list(Ty::string())) == Compat::No);
+  CHECK(comp(Ty::list(Ty::integer()), Ty::option(Ty::integer())) == Compat::No);
+  CHECK(comp(Ty::con("a"), Ty::con("b")) == Compat::No);  // nominal
+  CHECK(comp(Ty::con("a"), Ty::con("a")) == Compat::Yes);
+  CHECK(comp(Ty::list(Ty::number()), Ty::list(Ty::integer())) == Compat::NeedsCheck);
+  CHECK(comp(Ty::result(Ty::integer(), Ty::string()), Ty::result(Ty::number(), Ty::dyn())) ==
+        Compat::Yes);
+  CHECK(comp(Ty::list(Ty::integer()), Ty::integer()) == Compat::No);
+}
+
+TEST(compatible_ref_is_checked_both_ways) {
+  CHECK(comp(Ty::ref(Ty::integer()), Ty::ref(Ty::integer())) == Compat::Yes);
+  CHECK(comp(Ty::ref(Ty::integer()), Ty::ref(Ty::number())) == Compat::NeedsCheck);
+  CHECK(comp(Ty::ref(Ty::integer()), Ty::ref(Ty::string())) == Compat::No);
+}
+
+TEST(compatible_functions_and_tuples) {
+  TyPtr num_to_int = Ty::fun(Ty::number(), Ty::integer());
+  TyPtr int_to_num = Ty::fun(Ty::integer(), Ty::number());
+  CHECK(comp(num_to_int, int_to_num) == Compat::Yes);         // accepts more, returns less
+  CHECK(comp(int_to_num, num_to_int) == Compat::NeedsCheck);  // the reverse needs checks
+  CHECK(comp(Ty::fun(Ty::integer(), Ty::integer()), Ty::fun(Ty::string(), Ty::integer())) ==
+        Compat::No);
+  CHECK(comp(Ty::tuple({Ty::integer(), Ty::string()}), Ty::tuple({Ty::number(), Ty::dyn()})) ==
+        Compat::Yes);
+  CHECK(comp(Ty::tuple({Ty::integer(), Ty::string()}),
+             Ty::tuple({Ty::integer(), Ty::string(), Ty::boolean()})) == Compat::No);
+}
+
+TEST(compatible_variables_are_left_to_the_unifier) {
+  CHECK(comp(Ty::variable(0), Ty::integer()) == Compat::Yes);
+  CHECK(comp(Ty::list(Ty::integer()), Ty::list(Ty::variable(3))) == Compat::Yes);
+}
+
+// ---------- Unifier ----------
+
+TEST(unify_binds_variables) {
+  Unifier u;
+  TyPtr a = u.fresh();
+  TyPtr b = u.fresh();
+  CHECK(a->var() != b->var());
+  CHECK(u.unify(a, Ty::integer()));
+  CHECK_EQ(to_string(*u.resolve(a)), "int");
+  CHECK(u.unify(b, Ty::list(a)));
+  CHECK_EQ(to_string(*u.resolve(b)), "int list");
+  CHECK(u.unify(Ty::fun(a, b), Ty::fun(Ty::integer(), u.fresh())));
+}
+
+TEST(unify_two_variables_then_one_type) {
+  Unifier u;
+  TyPtr a = u.fresh();
+  TyPtr b = u.fresh();
+  CHECK(u.unify(a, b));
+  CHECK(u.unify(b, Ty::string()));
+  CHECK_EQ(to_string(*u.resolve(a)), "string");
+  CHECK(u.unify(a, a));
+}
+
+TEST(unify_rejects_conflicts) {
+  Unifier u;
+  CHECK(!u.unify(Ty::integer(), Ty::string()));
+  CHECK(!u.unify(Ty::integer(), Ty::real()));  // exact match: widening is for `compatible`
+  CHECK(!u.unify(Ty::list(Ty::integer()), Ty::option(Ty::integer())));
+  CHECK(!u.unify(Ty::con("a"), Ty::con("b")));
+  CHECK(!u.unify(Ty::tuple({Ty::integer(), Ty::integer()}),
+                 Ty::tuple({Ty::integer(), Ty::integer(), Ty::integer()})));
+  CHECK(!u.unify(Ty::integer(), Ty::fun(Ty::integer(), Ty::integer())));
+}
+
+TEST(unify_dyn_matches_without_binding) {
+  Unifier u;
+  TyPtr a = u.fresh();
+  CHECK(u.unify(a, Ty::dyn()));
+  CHECK_EQ(to_string(*u.resolve(a)), "'a");  // still unbound
+  CHECK(u.unify(Ty::list(Ty::dyn()), Ty::list(Ty::integer())));
+  CHECK(u.unify(Ty::dyn(), Ty::string()));
+}
+
+TEST(unify_has_an_occurs_check) {
+  Unifier u;
+  TyPtr a = u.fresh();
+  CHECK(!u.unify(a, Ty::list(a)));
+  CHECK(!u.unify(a, Ty::fun(Ty::integer(), a)));
+}
+
+TEST(a_failed_unify_changes_nothing) {
+  Unifier u;
+  TyPtr a = u.fresh();
+  TyPtr b = u.fresh();
+  // `a` is bound to int first, then `int` meets `string` and the whole call fails.
+  CHECK(!u.unify(Ty::tuple({a, b, Ty::integer()}),
+                 Ty::tuple({Ty::integer(), Ty::boolean(), Ty::string()})));
+  CHECK_EQ(to_string(*u.resolve(a)), "'a");
+  CHECK_EQ(to_string(*u.resolve(Ty::tuple({a, b}))), "'a * 'b");
+  CHECK(u.unify(a, Ty::string()));  // still free
+}
+
+TEST(generalise_and_instantiate) {
+  Unifier u;
+  TyPtr a = u.fresh();
+  TyPtr b = u.fresh();
+  TyPtr id_list = Ty::fun(Ty::list(a), Ty::list(a));
+  Scheme s = u.generalise(Ty::fun(id_list, b));
+  CHECK_EQ(s.vars.size(), size_t{2});
+  CHECK_EQ(to_string(s), "('a list -> 'a list) -> 'b");
+
+  TyPtr one = u.instantiate(s);
+  TyPtr two = u.instantiate(s);
+  CHECK(u.unify(one,
+                Ty::fun(Ty::fun(Ty::list(Ty::integer()), Ty::list(Ty::integer())), Ty::string())));
+  // The second copy is independent of the first.
+  CHECK(
+      u.unify(two, Ty::fun(Ty::fun(Ty::list(Ty::boolean()), Ty::list(Ty::boolean())), Ty::unit())));
+}
+
+TEST(generalise_leaves_bound_variables_alone) {
+  Unifier u;
+  TyPtr a = u.fresh();
+  TyPtr b = u.fresh();
+  CHECK(u.unify(a, Ty::integer()));
+  Scheme s = u.generalise(Ty::fun(a, b));
+  CHECK_EQ(s.vars.size(), size_t{1});
+  CHECK_EQ(to_string(s), "int -> 'a");
+}
+
+TEST(instantiate_a_constructor_scheme) {
+  TypeEnv env;
+  Unifier u;
+  TyPtr some = u.instantiate(env.find_constructor("Some")->scheme);
+  CHECK(u.unify(some, Ty::fun(Ty::integer(), u.fresh())));
+  TyPtr none1 = u.instantiate(env.find_constructor("None")->scheme);
+  TyPtr none2 = u.instantiate(env.find_constructor("None")->scheme);
+  CHECK(u.unify(none1, Ty::option(Ty::integer())));
+  CHECK(u.unify(none2, Ty::option(Ty::string())));
+}
+
 int main() { return harness::run_all(); }

@@ -1,5 +1,6 @@
 #include "orchid/types.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <utility>
@@ -261,12 +262,174 @@ const ConstructorInfo* TypeEnv::find_constructor(std::string_view name) const {
   return it == constructors_.end() ? nullptr : &it->second;
 }
 
-// ---------- Unification (only `fresh` so far) ----------
+// ---------- Unification ----------
 
 TyPtr Unifier::fresh() {
   bindings_.push_back(nullptr);
   return Ty::variable(static_cast<uint32_t>(bindings_.size() - 1));
 }
+
+TyPtr Unifier::prune(const TyPtr& t) const {
+  TyPtr cur = t;
+  while (cur->kind() == Ty::Kind::Var && cur->var() < bindings_.size() &&
+         bindings_[cur->var()] != nullptr)
+    cur = bindings_[cur->var()];
+  return cur;
+}
+
+bool Unifier::occurs(uint32_t var, const TyPtr& t) const {
+  TyPtr p = prune(t);
+  if (p->kind() == Ty::Kind::Var) return p->var() == var;
+  for (const auto& a : p->args())
+    if (occurs(var, a)) return true;
+  return false;
+}
+
+bool Unifier::unify_in(const TyPtr& a, const TyPtr& b, std::vector<uint32_t>& trail) {
+  TyPtr x = prune(a);
+  TyPtr y = prune(b);
+  if (x->kind() == Ty::Kind::Dyn || y->kind() == Ty::Kind::Dyn) return true;
+  if (x->kind() == Ty::Kind::Var && y->kind() == Ty::Kind::Var && x->var() == y->var()) return true;
+  if (x->kind() == Ty::Kind::Var || y->kind() == Ty::Kind::Var) {
+    const TyPtr& var = x->kind() == Ty::Kind::Var ? x : y;
+    const TyPtr& other = x->kind() == Ty::Kind::Var ? y : x;
+    if (occurs(var->var(), other)) return false;  // 'a = 'a list has no finite solution
+    if (var->var() >= bindings_.size()) bindings_.resize(var->var() + 1);
+    bindings_[var->var()] = other;
+    trail.push_back(var->var());
+    return true;
+  }
+  if (x->kind() != y->kind()) return false;
+  switch (x->kind()) {
+    case Ty::Kind::Prim: return x->prim() == y->prim();
+    case Ty::Kind::Con:
+      if (x->name() != y->name() || x->args().size() != y->args().size()) return false;
+      break;
+    case Ty::Kind::Tuple:
+      if (x->args().size() != y->args().size()) return false;
+      break;
+    default: break;  // Fun always has two parts
+  }
+  for (size_t i = 0; i < x->args().size(); ++i)
+    if (!unify_in(x->args()[i], y->args()[i], trail)) return false;
+  return true;
+}
+
+bool Unifier::unify(const TyPtr& a, const TyPtr& b) {
+  std::vector<uint32_t> trail;
+  if (unify_in(a, b, trail)) return true;
+  for (uint32_t id : trail) bindings_[id] = nullptr;  // undo: no variable changes
+  return false;
+}
+
+TyPtr Unifier::resolve(const TyPtr& t) const {
+  TyPtr p = prune(t);
+  switch (p->kind()) {
+    case Ty::Kind::Dyn:
+    case Ty::Kind::Prim:
+    case Ty::Kind::Var: return p;
+    default: break;
+  }
+  std::vector<TyPtr> args;
+  for (const auto& a : p->args()) args.push_back(resolve(a));
+  if (p->kind() == Ty::Kind::Con) return Ty::con(p->name(), std::move(args));
+  if (p->kind() == Ty::Kind::Fun) return Ty::fun(args[0], args[1]);
+  return Ty::tuple(std::move(args));
+}
+
+namespace {
+
+void collect_vars(const TyPtr& t, std::vector<uint32_t>& out) {
+  if (t->kind() == Ty::Kind::Var) {
+    for (uint32_t v : out)
+      if (v == t->var()) return;
+    out.push_back(t->var());
+    return;
+  }
+  for (const auto& a : t->args()) collect_vars(a, out);
+}
+
+TyPtr substitute(const TyPtr& t, const std::vector<std::pair<uint32_t, TyPtr>>& map) {
+  switch (t->kind()) {
+    case Ty::Kind::Dyn:
+    case Ty::Kind::Prim: return t;
+    case Ty::Kind::Var:
+      for (const auto& entry : map)
+        if (entry.first == t->var()) return entry.second;
+      return t;
+    default: break;
+  }
+  std::vector<TyPtr> args;
+  for (const auto& a : t->args()) args.push_back(substitute(a, map));
+  if (t->kind() == Ty::Kind::Con) return Ty::con(t->name(), std::move(args));
+  if (t->kind() == Ty::Kind::Fun) return Ty::fun(args[0], args[1]);
+  return Ty::tuple(std::move(args));
+}
+
+}  // namespace
+
+Scheme Unifier::generalise(const TyPtr& t) const {
+  Scheme s;
+  s.type = resolve(t);
+  collect_vars(s.type, s.vars);
+  return s;
+}
+
+TyPtr Unifier::instantiate(const Scheme& s) {
+  std::vector<std::pair<uint32_t, TyPtr>> map;
+  for (uint32_t v : s.vars) map.emplace_back(v, fresh());
+  return substitute(s.type, map);
+}
+
+// ---------- Compatibility ----------
+
+namespace {
+
+Compat worst(Compat a, Compat b) {
+  return static_cast<Compat>(std::max(static_cast<int>(a), static_cast<int>(b)));
+}
+
+Compat compat_in(const Ty& from, const Ty& to, bool nested) {
+  if (to.kind() == Ty::Kind::Dyn) return Compat::Yes;
+  if (from.kind() == Ty::Kind::Dyn) return Compat::NeedsCheck;
+  if (from.kind() == Ty::Kind::Var || to.kind() == Ty::Kind::Var) return Compat::Yes;
+  if (from.kind() != to.kind()) return Compat::No;
+
+  switch (from.kind()) {
+    case Ty::Kind::Prim: {
+      Prim f = from.prim(), t = to.prim();
+      if (f == t || numeric_fits(f, t)) return Compat::Yes;
+      if (numeric_fits(t, f)) return Compat::NeedsCheck;  // number -> int
+      if (f == Prim::Int && t == Prim::Float) return nested ? Compat::No : Compat::Yes;
+      return Compat::No;
+    }
+    case Ty::Kind::Con: {
+      if (from.name() != to.name() || from.args().size() != to.args().size()) return Compat::No;
+      Compat result = Compat::Yes;
+      for (size_t i = 0; i < from.args().size(); ++i) {
+        result = worst(result, compat_in(*from.args()[i], *to.args()[i], true));
+        if (from.name() == "ref")  // read and written: compare the other way too
+          result = worst(result, compat_in(*to.args()[i], *from.args()[i], true));
+      }
+      return result;
+    }
+    case Ty::Kind::Fun:
+      return worst(compat_in(*to.from(), *from.from(), true),
+                   compat_in(*from.to(), *to.to(), true));
+    case Ty::Kind::Tuple: {
+      if (from.args().size() != to.args().size()) return Compat::No;
+      Compat result = Compat::Yes;
+      for (size_t i = 0; i < from.args().size(); ++i)
+        result = worst(result, compat_in(*from.args()[i], *to.args()[i], true));
+      return result;
+    }
+    default: return Compat::No;
+  }
+}
+
+}  // namespace
+
+Compat compatible(const Ty& from, const Ty& to) { return compat_in(from, to, false); }
 
 // ---------- From syntax ----------
 

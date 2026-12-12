@@ -181,6 +181,10 @@ class Unifier {
   TyPtr instantiate(const Scheme& s);
 
  private:
+  TyPtr prune(const TyPtr& t) const;  // follows bound variables at the top only
+  bool occurs(uint32_t var, const TyPtr& t) const;
+  bool unify_in(const TyPtr& a, const TyPtr& b, std::vector<uint32_t>& trail);
+
   std::vector<TyPtr> bindings_;  // index = variable id; null = unbound
 };
 
@@ -195,14 +199,19 @@ enum class Compat : uint8_t {
 
 // Rules (both types must be resolved first):
 // - `to` is dyn: Yes. `from` is dyn: NeedsCheck, except when `to` is dyn too.
+// - A variable on either side: Yes. (The unifier decides later.)
 // - Equal primitives: Yes. A member fits its family (int -> number): Yes.
 //   A family to a member (number -> int): NeedsCheck.
 // - int -> float: Yes, and the value is converted to a float (as in mixed arithmetic).
+//   This holds only for the value itself. Inside a list, a tuple, a function or another
+//   constructed type it is No, because the whole structure would need a copy
+//   (`int list` is not a `float list`).
 //   float -> int: No. Nothing converts a float to an int without a call that says so.
 // - Con with the same name and arity: compare the arguments one by one. The worst result wins.
+//   `ref` is the exception: its argument is compared both ways, because a `ref` is read and
+//   written (`int ref` -> `number ref` needs a check).
 // - Fun: the parameter is compared the other way round (contravariant), the result as it is.
 // - Tuple: the same length, then one by one.
-// - A variable: Yes. (The unifier decides later.)
 // - Anything else: No.
 Compat compatible(const Ty& from, const Ty& to);
 
