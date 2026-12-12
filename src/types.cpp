@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <utility>
 
+#include "orchid/parser.hpp"
+
 namespace orchid {
 
 // ---------- Numeric rules ----------
@@ -501,6 +503,24 @@ TyPtr from_syntax(const ast::Type& type, const TypeEnv& env, Unifier& unifier, T
     if (auto p = builtin_prim(con.name)) return Ty::prim(*p);
   }
   return Ty::con(con.name, std::move(args));
+}
+
+std::optional<Scheme> parse_signature(std::string_view text, const TypeEnv& env,
+                                      std::string* error) {
+  auto fail = [error](const std::string& message) -> std::optional<Scheme> {
+    if (error != nullptr) *error = message;
+    return std::nullopt;
+  };
+  ParseTypeResult parsed = parse_type(text);
+  if (!parsed.type) {
+    return fail(parsed.diagnostics.empty() ? "not a valid type" : parsed.diagnostics[0].message);
+  }
+  Unifier unifier;
+  TyVarNames names;
+  std::vector<Diagnostic> diagnostics;
+  TyPtr type = from_syntax(*parsed.type, env, unifier, names, diagnostics);
+  if (has_errors(diagnostics)) return fail(diagnostics[0].message);
+  return unifier.generalise(type);
 }
 
 }  // namespace orchid

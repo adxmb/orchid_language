@@ -478,4 +478,53 @@ TEST(instantiate_a_constructor_scheme) {
   CHECK(u.unify(none2, Ty::option(Ty::string())));
 }
 
+// ---------- parse_signature ----------
+
+TEST(parse_signature_quantifies_the_variables) {
+  TypeEnv env;
+  std::optional<Scheme> s = parse_signature("('a -> 'b) -> 'a list -> 'b list", env);
+  CHECK(s.has_value());
+  CHECK_EQ(s->vars.size(), size_t{2});
+  CHECK_EQ(to_string(*s), "('a -> 'b) -> 'a list -> 'b list");
+
+  std::optional<Scheme> plain = parse_signature("int -> string", env);
+  CHECK(plain.has_value());
+  CHECK(plain->vars.empty());
+  CHECK_EQ(to_string(*plain), "int -> string");
+}
+
+TEST(parse_signature_scheme_can_be_instantiated) {
+  TypeEnv env;
+  Unifier u;
+  std::optional<Scheme> s = parse_signature("'a -> 'a list", env);
+  CHECK(s.has_value());
+  TyPtr one = u.instantiate(*s);
+  TyPtr two = u.instantiate(*s);
+  CHECK(u.unify(one, Ty::fun(Ty::integer(), u.fresh())));
+  CHECK(u.unify(two, Ty::fun(Ty::string(), Ty::list(Ty::string()))));
+  CHECK_EQ(to_string(*u.resolve(one)), "int -> int list");
+}
+
+TEST(parse_signature_uses_declared_types) {
+  TypeEnv env;
+  TypeDef person;
+  person.name = "person";
+  person.is_record = true;
+  CHECK(env.add_type(person));
+  std::optional<Scheme> s = parse_signature("person list -> person?", env);
+  CHECK(s.has_value());
+  CHECK_EQ(to_string(*s), "person list -> person option");
+}
+
+TEST(parse_signature_reports_the_reason) {
+  TypeEnv env;
+  std::string error;
+  CHECK(!parse_signature("int ->", env, &error).has_value());
+  CHECK(!error.empty());
+  error.clear();
+  CHECK(!parse_signature("flot -> int", env, &error).has_value());
+  CHECK_EQ(error, "unknown type 'flot'");
+  CHECK(!parse_signature("", env).has_value());  // no error pointer: no crash
+}
+
 int main() { return harness::run_all(); }
