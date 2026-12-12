@@ -290,6 +290,16 @@ class Parser {
     return e;
   }
 
+  TypePtr parse_whole_type() {
+    TypePtr t = parse_type();
+    if (t && !check(K::Eof)) {
+      error_expected("the end of the type");
+      return nullptr;
+    }
+    if (t && t->height > kMaxHeight) return too_tall(t->span);
+    return t;
+  }
+
   std::vector<Diagnostic> take_diagnostics() { return std::move(diags_); }
 
  private:
@@ -1064,6 +1074,16 @@ ParseExprResult parse_expression(std::string_view source) {
   result.expr = parser.parse_whole_expression();
   result.diagnostics = merge(std::move(lexed.diagnostics), parser.take_diagnostics());
   if (has_errors(result.diagnostics)) result.expr = nullptr;
+  return result;
+}
+
+ParseTypeResult parse_type(std::string_view source) {
+  LexResult lexed = lex(source);
+  Parser parser(lexed.tokens);
+  ParseTypeResult result;
+  result.type = parser.parse_whole_type();
+  result.diagnostics = merge(std::move(lexed.diagnostics), parser.take_diagnostics());
+  if (has_errors(result.diagnostics)) result.type = nullptr;
   return result;
 }
 

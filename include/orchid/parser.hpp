@@ -34,4 +34,13 @@ struct ParseExprResult {
 // Parses a source that is one expression, with no ';;'. Used by tests and tools.
 ParseExprResult parse_expression(std::string_view source);
 
+struct ParseTypeResult {
+  ast::TypePtr type;  // null when there is an error
+  std::vector<Diagnostic> diagnostics;
+};
+
+// Parses a source that is one type, for example "int -> string list". The parser does not
+// throw, like `parse`. Used for signatures, and by tools and tests.
+ParseTypeResult parse_type(std::string_view source);
+
 }  // namespace orchid
