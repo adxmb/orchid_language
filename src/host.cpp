@@ -1,6 +1,7 @@
 #include "orchid/host.hpp"
 
 #include <cctype>
+#include <memory>
 
 #include "orchid/parser.hpp"
 
@@ -173,5 +174,197 @@ bool check_and_register(Interpreter& interp, std::string_view module, std::strin
 }
 
 }  // namespace host_detail
+
+// ---------- Overloads ----------
+
+namespace {
+
+// Can some value have both types (exactly, with no widening)? The test is on purpose too
+// careful: it says "overlap" when it is not sure. Two lists overlap because `[]` is both, and
+// two options overlap because `None` is both.
+bool overlap(const Ty& a, const Ty& b) {
+  if (a.kind() == Ty::Kind::Dyn || a.kind() == Ty::Kind::Var || b.kind() == Ty::Kind::Dyn ||
+      b.kind() == Ty::Kind::Var)
+    return true;
+  if (a.kind() != b.kind()) return false;
+  switch (a.kind()) {
+    case Ty::Kind::Prim: {
+      Prim x = a.prim(), y = b.prim();
+      if (x == Prim::Number) return is_numeric(y);
+      if (y == Prim::Number) return is_numeric(x);
+      return x == y;
+    }
+    case Ty::Kind::Con: return a.name() == b.name();
+    case Ty::Kind::Tuple:
+      if (a.args().size() != b.args().size()) return false;
+      for (size_t i = 0; i < a.args().size(); ++i)
+        if (!overlap(*a.args()[i], *b.args()[i])) return false;
+      return true;
+    default: return true;  // two function types
+  }
+}
+
+// Do all parameters of the two overloads overlap, so that some call fits both?
+bool indistinguishable(const std::vector<TyPtr>& a, const std::vector<TyPtr>& b) {
+  for (size_t i = 0; i < a.size(); ++i)
+    if (!overlap(*a[i], *b[i])) return false;
+  return true;
+}
+
+// Does the value have this type? With `widen`, an int is also a float.
+bool matches(const Value& v, const Ty& t, bool widen) {
+  switch (t.kind()) {
+    case Ty::Kind::Dyn:
+    case Ty::Kind::Var: return true;
+    case Ty::Kind::Prim:
+      switch (t.prim()) {
+        case Prim::Unit: return v.is_unit();
+        case Prim::Bool: return v.is_bool();
+        case Prim::String: return v.is_string();
+        case Prim::Int: return v.is_int();
+        case Prim::Float: return widen ? v.is_number() : v.is_float();
+        case Prim::Number: return v.is_number();
+      }
+      return false;
+    case Ty::Kind::Fun: return v.is_function();
+    case Ty::Kind::Tuple: {
+      if (!v.is_tuple() || v.as_tuple().items.size() != t.args().size()) return false;
+      for (size_t i = 0; i < t.args().size(); ++i)
+        if (!matches(v.as_tuple().items[i], *t.args()[i], widen)) return false;
+      return true;
+    }
+    case Ty::Kind::Con: {
+      const std::string& name = t.name();
+      if (name == "list" && t.args().size() == 1) {
+        if (!v.is_list()) return false;
+        for (const Cons* c = v.as_list().head.get(); c != nullptr; c = c->tail.head.get())
+          if (!matches(c->head, *t.args()[0], widen)) return false;
+        return true;
+      }
+      if (name == "option" && t.args().size() == 1) {
+        if (!v.is_ctor()) return false;
+        const Ctor& c = v.as_ctor();
+        if (c.name == "None") return !c.has_arg;
+        return c.name == "Some" && c.has_arg && matches(c.arg, *t.args()[0], widen);
+      }
+      if (name == "result" && t.args().size() == 2) {
+        if (!v.is_ctor() || !v.as_ctor().has_arg) return false;
+        const Ctor& c = v.as_ctor();
+        if (c.name == "Ok") return matches(c.arg, *t.args()[0], widen);
+        if (c.name == "Error") return matches(c.arg, *t.args()[1], widen);
+        return false;
+      }
+      if (name == "ref" && t.args().size() == 1)
+        return v.is_ref() && matches(v.as_ref().value, *t.args()[0], widen);
+      if (name == "thunk") return v.is_lazy();
+      return false;  // a type that the program declares: the host cannot take it yet
+    }
+  }
+  return false;
+}
+
+struct Candidate {
+  std::string signature;
+  std::vector<TyPtr> params;  // from the signature
+  BuiltinFn fn;
+};
+
+struct Dispatch {
+  std::string display;
+  std::vector<Candidate> candidates;
+};
+
+Value dispatch(const Dispatch& d, Interpreter& in, std::vector<Value>& args) {
+  for (bool widen : {false, true}) {
+    std::vector<const Candidate*> found;
+    for (const Candidate& c : d.candidates) {
+      bool ok = true;
+      for (size_t i = 0; ok && i < c.params.size(); ++i) ok = matches(args[i], *c.params[i], widen);
+      if (ok) found.push_back(&c);
+    }
+    if (found.size() == 1) return found[0]->fn(in, args);
+    if (found.size() > 1) {
+      std::string list;
+      for (const Candidate* c : found) list += (list.empty() ? "" : ", ") + c->signature;
+      in.fail(d.display +
+              ": the call is ambiguous. These overloads all accept the arguments: " + list);
+      return Value();
+    }
+  }
+  std::string got, choices;
+  for (size_t i = 0; i < args.size(); ++i) got += (i ? ", " : "") + describe_value(args[i]);
+  for (const Candidate& c : d.candidates) choices += (choices.empty() ? "" : ", ") + c.signature;
+  in.fail(d.display + ": no overload accepts these arguments (" + got +
+          "). The overloads are: " + choices);
+  return Value();
+}
+
+bool define_overloads(Interpreter& interp, std::string_view module, std::string_view name,
+                      const Overloads& overloads, std::string* error) {
+  std::string message;
+  auto fail = [&](const std::string& text) {
+    if (error != nullptr) *error = text;
+    return false;
+  };
+  if (!host_detail::check_name(interp, module, name, message)) return fail(message);
+  const std::string display = host_detail::display_name(module, name);
+
+  const auto& entries = overloads.entries();
+  if (entries.empty()) return fail(display + ": the Overloads object has no functions");
+
+  std::vector<host_detail::Checked> checked(entries.size());
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (!host_detail::check_signature(display, entries[i].signature, entries[i].cpp_params,
+                                      entries[i].cpp_result, checked[i], message))
+      return fail(message);
+  }
+  for (size_t i = 1; i < entries.size(); ++i) {
+    if (checked[i].params.size() != checked[0].params.size()) {
+      return fail(display + ": all overloads need the same number of parameters, but '" +
+                  entries[0].signature + "' has " + std::to_string(checked[0].params.size()) +
+                  " and '" + entries[i].signature + "' has " +
+                  std::to_string(checked[i].params.size()));
+    }
+  }
+  for (size_t i = 0; i < entries.size(); ++i) {
+    for (size_t j = i + 1; j < entries.size(); ++j) {
+      if (indistinguishable(checked[i].params, checked[j].params)) {
+        return fail(display + ": the overloads '" + entries[i].signature + "' and '" +
+                    entries[j].signature +
+                    "' cannot be told apart: no parameter has types that exclude each other");
+      }
+    }
+  }
+
+  BuiltinFn fn;
+  if (entries.size() == 1) {
+    fn = entries[0].make(display);
+  } else {
+    auto d = std::make_shared<Dispatch>();
+    d->display = display;
+    for (size_t i = 0; i < entries.size(); ++i)
+      d->candidates.push_back({entries[i].signature, checked[i].params, entries[i].make(display)});
+    fn = [d](Interpreter& in, std::vector<Value>& args) { return dispatch(*d, in, args); };
+  }
+  size_t arity = checked[0].params.size();
+  if (module.empty()) {
+    interp.define_function(std::string(name), arity, std::move(fn));
+  } else {
+    interp.define_module_function(std::string(module), std::string(name), arity, std::move(fn));
+  }
+  return true;
+}
+
+}  // namespace
+
+bool define(Interpreter& interp, std::string_view name, const Overloads& overloads,
+            std::string* error) {
+  return define_overloads(interp, "", name, overloads, error);
+}
+
+bool define(Interpreter& interp, std::string_view module, std::string_view name,
+            const Overloads& overloads, std::string* error) {
+  return define_overloads(interp, module, name, overloads, error);
+}
 
 }  // namespace orchid

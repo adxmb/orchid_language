@@ -33,6 +33,13 @@
 // registers the function. Every call converts the arguments and the result. A wrong value is
 // a script error with the name of the function, the parameter, and the script line.
 //
+// One name can have several C++ functions with different signatures (see `Overloads`):
+//
+//   Overloads describe;
+//   describe.add("int -> string", [](int x) { return "int " + std::to_string(x); });
+//   describe.add("string -> string", [](const std::string& s) { return "string " + s; });
+//   define(interp, "describe", describe, &error);
+//
 // The host does not keep global state: every registration belongs to one Interpreter.
 //
 // Not supported yet: std::string_view (the string can be gone before the script uses it),
@@ -575,6 +582,14 @@ bool define_impl(Interpreter& interp, std::string_view module, std::string_view 
 
 }  // namespace host_detail
 
+class Overloads;
+
+namespace host_detail {
+// The define templates below are for one callable. They must not take an Overloads object.
+template <class F>
+using not_overloads = std::enable_if_t<!std::is_same_v<std::decay_t<F>, Overloads>>;
+}  // namespace host_detail
+
 // Adds a global function. `fn` is a lambda, a function pointer, or another function object
 // with one `operator()`. It may take a first parameter `Interpreter&` (not part of the
 // signature). The other parameters and the result must be types that `Convert` supports.
@@ -588,17 +603,86 @@ bool define_impl(Interpreter& interp, std::string_view module, std::string_view 
 // A type variable in the signature (`'a`) says "any type". Only a C++ type that can hold any
 // value (`Value`) fits it, for example `'a list -> int` with a `std::vector<Value>` parameter.
 // A `'a` against `int` is an error, because the function would not work for other types.
-template <class F>
+template <class F, class = host_detail::not_overloads<F>>
 bool define(Interpreter& interp, std::string_view name, std::string_view signature, F&& fn,
             std::string* error = nullptr) {
   return host_detail::define_impl(interp, "", name, signature, std::forward<F>(fn), error);
 }
 
 // Adds a function to a module (`Geo.scale`). The module is created when it does not exist.
-template <class F>
+template <class F, class = host_detail::not_overloads<F>>
 bool define(Interpreter& interp, std::string_view module, std::string_view name,
             std::string_view signature, F&& fn, std::string* error = nullptr) {
   return host_detail::define_impl(interp, module, name, signature, std::forward<F>(fn), error);
 }
+
+// ---------- Overloads ----------
+
+// Several C++ functions that share one Orchid name. Each has its own signature.
+//
+//   Overloads show;
+//   show.add("int -> string", [](int x) { return std::to_string(x); });
+//   show.add("float -> string", [](double x) { return std::to_string(x); });
+//   define(interp, "show", show);
+//
+// Rules:
+// - All overloads have the same number of parameters. (A function can be called with fewer
+//   arguments than it has parameters, so overloads of different sizes would be ambiguous.)
+// - Two overloads must differ in at least one parameter in a way that no value can match both.
+//   `int` and `string` differ. `int` and `float` differ. `number` and `int` do not (3 is both).
+//   `int list` and `string list` do not (`[]` is both), and neither do two `option` types.
+//   Registration fails with an error that names both signatures.
+// - Each overload is checked against its C++ types, like a single `define`.
+//
+// The interpreter chooses at each call, from the values of the arguments:
+// 1. The overloads whose parameter types accept the values exactly (an int is not a float).
+// 2. If there is none, the overloads that accept them with an int widened to a float.
+// 3. Exactly one overload must remain. Otherwise the call is an error that lists the choices.
+//
+// The overloads belong to the `define` call. They cannot be extended afterwards.
+class Overloads {
+ public:
+  struct Entry {
+    std::string signature;
+    std::vector<TyPtr> cpp_params;
+    TyPtr cpp_result;
+    // Makes the function for the interpreter. The text is the name for messages.
+    std::function<BuiltinFn(const std::string&)> make;
+  };
+
+  // Adds one overload. A mistake in the signature shows when `define` runs.
+  template <class F>
+  Overloads& add(std::string_view signature, F&& fn) {
+    using Fn = std::decay_t<F>;
+    using Traits = host_detail::CallTraits<Fn>;
+    using Split = host_detail::SplitArgs<typename Traits::Args>;
+    using R = typename Traits::Result;
+    using Params = typename Split::Params;
+
+    Entry e;
+    e.signature = std::string(signature);
+    e.cpp_params = host_detail::ParamTypes<Params>::get();
+    e.cpp_result = host_detail::result_type<R>();
+    e.make = [fn = Fn(std::forward<F>(fn))](const std::string& display) {
+      return BuiltinFn(host_detail::Invoker<Fn, Split::has_interp, R, Params>{fn, display});
+    };
+    entries_.push_back(std::move(e));
+    return *this;
+  }
+
+  const std::vector<Entry>& entries() const { return entries_; }
+
+ private:
+  std::vector<Entry> entries_;
+};
+
+// Adds a global function with overloads. Same errors as `define` for one function, and the
+// overload rules above. Nothing is registered when there is an error.
+bool define(Interpreter& interp, std::string_view name, const Overloads& overloads,
+            std::string* error = nullptr);
+
+// The same for a function in a module.
+bool define(Interpreter& interp, std::string_view module, std::string_view name,
+            const Overloads& overloads, std::string* error = nullptr);
 
 }  // namespace orchid

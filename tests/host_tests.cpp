@@ -545,4 +545,225 @@ TEST(a_type_variable_needs_a_value_parameter) {
   CHECK_EQ(run(interp, "id \"x\";;").value, "\"x\"");
 }
 
+// ---------- Overloads ----------
+
+TEST(overloads_choose_by_the_type_of_the_argument) {
+  Interpreter interp;
+  Overloads shower;
+  shower.add("int -> string", [](int x) { return "int " + std::to_string(x); });
+  shower.add("string -> string", [](const std::string& s) { return "string " + s; });
+  shower.add("bool -> string", [](bool b) { return std::string(b ? "yes" : "no"); });
+  std::string error;
+  CHECK(define(interp, "show", shower, &error));
+  CHECK_EQ(error, "");
+  CHECK_EQ(run(interp, "show 7;;").value, "\"int 7\"");
+  CHECK_EQ(run(interp, "show \"a\";;").value, "\"string a\"");
+  CHECK_EQ(run(interp, "show true;;").value, "\"yes\"");
+}
+
+TEST(an_exact_match_wins_over_a_widened_one) {
+  Interpreter interp;
+  Overloads kind;
+  kind.add("int -> string", [](int) { return std::string("int"); });
+  kind.add("float -> string", [](double) { return std::string("float"); });
+  CHECK(define(interp, "kind", kind));
+  CHECK_EQ(run(interp, "kind 1;;").value, "\"int\"");
+  CHECK_EQ(run(interp, "kind 1.5;;").value, "\"float\"");
+}
+
+TEST(a_widened_match_is_used_when_there_is_no_exact_one) {
+  Interpreter interp;
+  Overloads f;
+  f.add("float -> string -> string",
+        [](double x, const std::string& s) { return s + std::to_string(static_cast<int>(x)); });
+  f.add("string -> string -> string",
+        [](const std::string& a, const std::string& b) { return a + b; });
+  CHECK(define(interp, "f", f));
+  CHECK_EQ(run(interp, "f 3 \"n\";;").value, "\"n3\"");  // 3 is widened to a float
+  CHECK_EQ(run(interp, "f \"a\" \"b\";;").value, "\"ab\"");
+}
+
+TEST(overloads_with_several_parameters_and_modules) {
+  Interpreter interp;
+  Overloads join;
+  join.add("string -> string -> string",
+           [](const std::string& a, const std::string& b) { return a + b; });
+  join.add("string -> int -> string",
+           [](const std::string& a, int n) { return a + std::to_string(n); });
+  std::string error;
+  CHECK(define(interp, "Txt", "join", join, &error));
+  CHECK_EQ(error, "");
+  CHECK_EQ(run(interp, "Txt.join \"a\" \"b\";;").value, "\"ab\"");
+  CHECK_EQ(run(interp, "Txt.join \"a\" 5;;").value, "\"a5\"");
+  // Partial application chooses when all arguments are there.
+  CHECK_EQ(run(interp, "let p = Txt.join \"x\";; p 1;;").value, "\"x1\"");
+  CHECK_EQ(run(interp, "let p = Txt.join \"x\";; p \"y\";;").value, "\"xy\"");
+}
+
+TEST(overloads_can_take_the_interpreter) {
+  Interpreter interp;
+  Overloads say;
+  say.add("string -> unit", [](Interpreter& in, const std::string& s) { in.write(s + "\n"); });
+  say.add("int -> unit", [](Interpreter& in, int n) { in.write(std::to_string(n) + "\n"); });
+  CHECK(define(interp, "say", say));
+  Outcome o = run(interp, "say \"hi\";; say 5;;");
+  CHECK_EQ(o.error, "");
+  CHECK_EQ(o.output, "hi\n5\n");
+}
+
+TEST(overloads_check_elements_of_lists_and_options) {
+  Interpreter interp;
+  Overloads f;
+  f.add("int list -> string", [](const std::vector<int>&) { return std::string("ints"); });
+  f.add("int -> string", [](int) { return std::string("int"); });
+  f.add("(int * string) -> string",
+        [](const std::pair<int, std::string>&) { return std::string("pair"); });
+  CHECK(define(interp, "f", f));
+  CHECK_EQ(run(interp, "f [1, 2];;").value, "\"ints\"");
+  CHECK_EQ(run(interp, "f 1;;").value, "\"int\"");
+  CHECK_EQ(run(interp, "f (1, \"a\");;").value, "\"pair\"");
+}
+
+TEST(a_call_that_fits_no_overload_lists_the_choices) {
+  Interpreter interp;
+  Overloads shower;
+  shower.add("int -> string", [](int) { return std::string("i"); });
+  shower.add("string -> string", [](const std::string&) { return std::string("s"); });
+  CHECK(define(interp, "show", shower));
+  Outcome o = run(interp, "let a = 1;;\nshow true;;");
+  CHECK_EQ(o.error,
+           "show: no overload accepts these arguments (bool true). The overloads are: int -> "
+           "string, string -> string");
+  CHECK_EQ(o.line, 2u);
+  CHECK_EQ(run(interp, "show [1];;").error,
+           "show: no overload accepts these arguments (list [1]). The overloads are: int -> "
+           "string, string -> string");
+}
+
+TEST(the_chosen_overload_still_checks_its_c_types) {
+  Interpreter interp;
+  Overloads f;
+  f.add("int -> string", [](uint8_t x) { return std::to_string(x); });
+  f.add("string -> string", [](const std::string& s) { return s; });
+  CHECK(define(interp, "f", f));
+  CHECK_EQ(run(interp, "f 200;;").value, "\"200\"");
+  CHECK_EQ(run(interp, "f 300;;").error,
+           "f: argument 1: expected int, but got int 300, which does not fit in uint8 (0 to 255)");
+}
+
+TEST(an_ambiguous_widened_call_is_an_error) {
+  Interpreter interp;
+  Overloads f;
+  f.add("int -> float -> string", [](int, double) { return std::string("if"); });
+  f.add("float -> int -> string", [](double, int) { return std::string("fi"); });
+  std::string error;
+  CHECK(define(interp, "f", f, &error));  // the signatures are different enough
+  CHECK_EQ(error, "");
+  CHECK_EQ(run(interp, "f 1 2.5;;").value, "\"if\"");
+  CHECK_EQ(run(interp, "f 1.5 2;;").value, "\"fi\"");
+  CHECK_EQ(run(interp, "f 1 2;;").error,
+           "f: the call is ambiguous. These overloads all accept the arguments: int -> float -> "
+           "string, float -> int -> string");
+}
+
+TEST(one_overload_works_like_a_plain_define) {
+  Interpreter interp;
+  Overloads one;
+  one.add("int -> int", [](int x) { return x + 1; });
+  CHECK(define(interp, "inc", one));
+  CHECK_EQ(run(interp, "inc 1;;").value, "2");
+  CHECK_EQ(run(interp, "inc \"a\";;").error, "inc: argument 1: expected int, but got string \"a\"");
+}
+
+TEST(overloads_refuse_signatures_that_cannot_be_told_apart) {
+  Interpreter interp;
+  std::string error;
+
+  Overloads same;
+  same.add("int -> int", [](int x) { return x; });
+  same.add("int -> string", [](int) { return std::string(); });
+  CHECK(!define(interp, "a", same, &error));
+  CHECK_EQ(error,
+           "a: the overloads 'int -> int' and 'int -> string' cannot be told apart: no parameter "
+           "has types that exclude each other");
+
+  Overloads number;  // 3 is both an int and a number
+  number.add("int -> int", [](int x) { return x; });
+  number.add("number -> int", [](double x) { return static_cast<int>(x); });
+  CHECK(!define(interp, "b", number, &error));
+  CHECK(error.find("cannot be told apart") != std::string::npos);
+
+  Overloads lists;  // [] is both an int list and a string list
+  lists.add("int list -> int", [](const std::vector<int>& xs) { return int(xs.size()); });
+  lists.add("string list -> int",
+            [](const std::vector<std::string>& xs) { return int(xs.size()); });
+  CHECK(!define(interp, "c", lists, &error));
+  CHECK(error.find("cannot be told apart") != std::string::npos);
+
+  Overloads options;  // None is both
+  options.add("int option -> int", [](std::optional<int>) { return 1; });
+  options.add("string option -> int", [](std::optional<std::string>) { return 2; });
+  CHECK(!define(interp, "d", options, &error));
+
+  Overloads dyn;  // a Value parameter takes everything
+  dyn.add("int -> int", [](int x) { return x; });
+  dyn.add("'a -> int", [](Value) { return 0; });
+  CHECK(!define(interp, "e", dyn, &error));
+
+  Overloads none;
+  none.add("unit -> int", [] { return 1; });
+  none.add("unit -> string", [] { return std::string(); });
+  CHECK(!define(interp, "g", none, &error));
+}
+
+TEST(overloads_refuse_different_numbers_of_parameters) {
+  Interpreter interp;
+  std::string error;
+  Overloads f;
+  f.add("int -> int", [](int x) { return x; });
+  f.add("int -> int -> int", [](int x, int y) { return x + y; });
+  CHECK(!define(interp, "f", f, &error));
+  CHECK_EQ(error,
+           "f: all overloads need the same number of parameters, but 'int -> int' has 1 and "
+           "'int -> int -> int' has 2");
+}
+
+TEST(overloads_report_a_bad_overload_and_register_nothing) {
+  Interpreter interp;
+  std::string error;
+  Overloads f;
+  f.add("int -> int", [](int x) { return x; });
+  f.add("string -> int", [](int x) { return x; });  // the C++ type does not fit the signature
+  CHECK(!define(interp, "f", f, &error));
+  CHECK_EQ(error, "f: parameter 1: the signature says string, but the C++ function takes int");
+  CHECK(run(interp, "f 1;;").error.find("unknown") != std::string::npos);
+
+  Overloads empty;
+  CHECK(!define(interp, "g", empty, &error));
+  CHECK_EQ(error, "g: the Overloads object has no functions");
+
+  Overloads ok;
+  ok.add("int -> int", [](int x) { return x; });
+  CHECK(!define(interp, "print", ok, &error));
+  CHECK_EQ(error, "print is already defined");
+  CHECK(!define(interp, "List", "map", ok, &error));
+  CHECK_EQ(error, "List.map is already defined");
+}
+
+TEST(registrations_belong_to_one_interpreter) {
+  Interpreter a;
+  Interpreter b;
+  Overloads f;
+  f.add("int -> int", [](int x) { return x + 1; });
+  CHECK(define(a, "f", f));
+  CHECK_EQ(run(a, "f 1;;").value, "2");
+  CHECK(run(b, "f 1;;").error.find("unknown") != std::string::npos);
+  // The same name can be used in the other interpreter, with another meaning.
+  Overloads g;
+  g.add("int -> int", [](int x) { return x * 10; });
+  CHECK(define(b, "f", g));
+  CHECK_EQ(run(b, "f 1;;").value, "10");
+  CHECK_EQ(run(a, "f 1;;").value, "2");
+}
+
 int main() { return harness::run_all(); }
