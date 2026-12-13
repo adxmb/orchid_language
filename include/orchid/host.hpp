@@ -23,20 +23,36 @@
 //   std::optional<T>                      T option
 //   std::pair<A, B>, std::tuple<...>      A * B * ...
 //
+// Adding a C++ function to a script (see `define` at the end of this file):
+//
+//   std::string error;
+//   define(interp, "area", "float -> float -> float", [](double w, double h) { return w * h; },
+//          &error);
+//
+// `define` reads the C++ parameter types, compares them with the signature text, and
+// registers the function. Every call converts the arguments and the result. A wrong value is
+// a script error with the name of the function, the parameter, and the script line.
+//
+// The host does not keep global state: every registration belongs to one Interpreter.
+//
 // Not supported yet: std::string_view (the string can be gone before the script uses it),
 // records and structs (a later stage), and functions (step 7).
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include "orchid/interpreter.hpp"
 #include "orchid/types.hpp"
 #include "orchid/value.hpp"
 
@@ -378,5 +394,211 @@ struct Convert<std::pair<A, B>> {
         std::tuple<A, B>(std::move(x.first), std::move(x.second)), out, m);
   }
 };
+
+// ---------- Adding C++ functions to a script ----------
+
+namespace host_detail {
+
+// What a signature that was checked against C++ types means.
+struct Checked {
+  std::vector<TyPtr> params;  // the Orchid parameter types of the signature (at least one)
+  TyPtr result;               // the Orchid result type of the signature
+};
+
+// The name must be a valid name that the interpreter does not have yet.
+// Returns false and sets `error` when it is not.
+bool check_name(Interpreter& interp, std::string_view module, std::string_view name,
+                std::string& error);
+
+// Checks the signature text against the C++ types. `cpp_params` are the Orchid types of the
+// C++ parameters (without a leading Interpreter&). A C++ function with no parameters needs the
+// signature `unit -> R`. Returns false and sets `error` when something is wrong.
+bool check_signature(const std::string& display, std::string_view signature,
+                     const std::vector<TyPtr>& cpp_params, const TyPtr& cpp_result,
+                     Checked& checked, std::string& error);
+
+// check_name, check_signature, and then the registration with the interpreter.
+bool check_and_register(Interpreter& interp, std::string_view module, std::string_view name,
+                        std::string_view signature, const std::vector<TyPtr>& cpp_params,
+                        const TyPtr& cpp_result, BuiltinFn fn, std::string& error);
+
+// ---- What a callable looks like ----
+
+template <class F>
+struct FnTraits;
+template <class R, class... A>
+struct FnTraits<R(A...)> {
+  using Result = R;
+  using Args = std::tuple<A...>;
+};
+template <class R, class... A>
+struct FnTraits<R (*)(A...)> : FnTraits<R(A...)> {};
+template <class R, class... A>
+struct FnTraits<R (*)(A...) noexcept> : FnTraits<R(A...)> {};
+template <class C, class R, class... A>
+struct FnTraits<R (C::*)(A...)> : FnTraits<R(A...)> {};
+template <class C, class R, class... A>
+struct FnTraits<R (C::*)(A...) const> : FnTraits<R(A...)> {};
+template <class C, class R, class... A>
+struct FnTraits<R (C::*)(A...) noexcept> : FnTraits<R(A...)> {};
+template <class C, class R, class... A>
+struct FnTraits<R (C::*)(A...) const noexcept> : FnTraits<R(A...)> {};
+
+// A lambda (or other function object) has one operator(). A function pointer is its own type.
+template <class F, class = void>
+struct CallTraits : FnTraits<decltype(&F::operator())> {};
+template <class R, class... A>
+struct CallTraits<R (*)(A...), void> : FnTraits<R(A...)> {};
+template <class R, class... A>
+struct CallTraits<R (*)(A...) noexcept, void> : FnTraits<R(A...)> {};
+
+// Splits off a leading `Interpreter&` and removes const and references from the rest.
+template <class Tuple>
+struct SplitArgs;
+template <class... A>
+struct SplitArgs<std::tuple<Interpreter&, A...>> {
+  static constexpr bool has_interp = true;
+  using Params = std::tuple<std::decay_t<A>...>;
+};
+template <class... A>
+struct SplitArgs<std::tuple<A...>> {
+  static constexpr bool has_interp = false;
+  using Params = std::tuple<std::decay_t<A>...>;
+};
+
+template <class Tuple>
+struct ParamTypes;
+template <class... P>
+struct ParamTypes<std::tuple<P...>> {
+  static std::vector<TyPtr> get() { return {Convert<P>::type()...}; }
+};
+
+template <class R>
+TyPtr result_type() {
+  if constexpr (std::is_void_v<R>) {
+    return Ty::unit();
+  } else {
+    return Convert<std::decay_t<R>>::type();
+  }
+}
+
+// ---- The function that the interpreter calls ----
+
+template <class F, bool HasInterp, class R, class Params>
+struct Invoker;
+
+template <class F, bool HasInterp, class R, class... P>
+struct Invoker<F, HasInterp, R, std::tuple<P...>> {
+  F fn;
+  std::string name;  // for messages: "area" or "Geo.scale"
+
+  Value operator()(Interpreter& in, std::vector<Value>& args) {
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+    try {
+      return run(in, args, std::index_sequence_for<P...>{});
+    } catch (const std::exception& e) {
+      in.fail(name + ": the host function threw an exception: " + e.what());
+    } catch (...) {
+      in.fail(name + ": the host function threw an exception");
+    }
+    return Value();
+#else
+    return run(in, args, std::index_sequence_for<P...>{});
+#endif
+  }
+
+ private:
+  template <size_t... I>
+  Value run(Interpreter& in, std::vector<Value>& args, std::index_sequence<I...>) {
+    if constexpr (sizeof...(P) == 0) {
+      if (!args[0].is_unit()) {  // a function without parameters is called as `f ()`
+        Mismatch m;
+        m.what = describe_value(args[0]);
+        in.fail(argument_error(name, 1, "unit", m));
+        return Value();
+      }
+    }
+    std::tuple<P...> values;
+    bool good = ([&]() {
+      Mismatch m;
+      if (Convert<P>::from_value(args[I], std::get<I>(values), m)) return true;
+      in.fail(argument_error(name, I + 1, to_string(*Convert<P>::type()), m));
+      return false;
+    }() && ...);
+    if (!good) return Value();
+
+    if constexpr (std::is_void_v<R>) {
+      call(in, values, std::index_sequence<I...>{});
+      return Value();
+    } else {
+      R result = call(in, values, std::index_sequence<I...>{});
+      Value out;
+      Mismatch m;
+      if (!Convert<std::decay_t<R>>::to_value(std::move(result), out, m)) {
+        in.fail(result_error(name, to_string(*Convert<std::decay_t<R>>::type()), m));
+        return Value();
+      }
+      return out;
+    }
+  }
+
+  template <size_t... I>
+  R call(Interpreter& in, std::tuple<P...>& values, std::index_sequence<I...>) {
+    if constexpr (HasInterp) {
+      return fn(in, std::move(std::get<I>(values))...);
+    } else {
+      (void)in;
+      return fn(std::move(std::get<I>(values))...);
+    }
+  }
+};
+
+template <class F>
+bool define_impl(Interpreter& interp, std::string_view module, std::string_view name,
+                 std::string_view signature, F&& fn, std::string* error) {
+  using Fn = std::decay_t<F>;
+  using Traits = CallTraits<Fn>;
+  using Split = SplitArgs<typename Traits::Args>;
+  using R = typename Traits::Result;
+  using Params = typename Split::Params;
+
+  std::string display =
+      module.empty() ? std::string(name) : std::string(module) + "." + std::string(name);
+
+  std::string message;
+  bool ok = check_and_register(
+      interp, module, name, signature, ParamTypes<Params>::get(), result_type<R>(),
+      BuiltinFn(Invoker<Fn, Split::has_interp, R, Params>{std::forward<F>(fn), display}), message);
+  if (!ok && error != nullptr) *error = message;
+  return ok;
+}
+
+}  // namespace host_detail
+
+// Adds a global function. `fn` is a lambda, a function pointer, or another function object
+// with one `operator()`. It may take a first parameter `Interpreter&` (not part of the
+// signature). The other parameters and the result must be types that `Convert` supports.
+// A function with no parameters has the signature `unit -> R` and is called as `f ()`.
+//
+// Returns false and sets `error` (if it is not null) when the signature is wrong or does not
+// match the C++ types, or when the name is already used. Nothing is registered then.
+//
+// The signature may be looser than the C++ types. For example, the signature `number -> float`
+// with a C++ `double` parameter: Orchid accepts any number, and the conversion decides.
+// A type variable in the signature (`'a`) says "any type". Only a C++ type that can hold any
+// value (`Value`) fits it, for example `'a list -> int` with a `std::vector<Value>` parameter.
+// A `'a` against `int` is an error, because the function would not work for other types.
+template <class F>
+bool define(Interpreter& interp, std::string_view name, std::string_view signature, F&& fn,
+            std::string* error = nullptr) {
+  return host_detail::define_impl(interp, "", name, signature, std::forward<F>(fn), error);
+}
+
+// Adds a function to a module (`Geo.scale`). The module is created when it does not exist.
+template <class F>
+bool define(Interpreter& interp, std::string_view module, std::string_view name,
+            std::string_view signature, F&& fn, std::string* error = nullptr) {
+  return host_detail::define_impl(interp, module, name, signature, std::forward<F>(fn), error);
+}
 
 }  // namespace orchid
