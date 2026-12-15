@@ -194,6 +194,15 @@ if(ORCHID_BUILD_TESTS)
     ARGS "${CMAKE_CURRENT_BINARY_DIR}" EXIT 4 ERR "cannot read.*no such file" NOT_OUT "never")
   orchid_cli_test(cli_file_mistakes_are_script_errors SCRIPT tests/cli/file_type_error.orch
     EXIT 1 ERR "File.read: argument 1: expected string")
+  # The example program that uses Env, File, and Process.
+  orchid_cli_test(example_notes SCRIPT examples/notes.orch ARGS "${CMAKE_CURRENT_BINARY_DIR}"
+    OUT "Notes.*buy milk.*write more tests.*done")
+  orchid_cli_test(example_notes_title_from_the_environment SCRIPT examples/notes.orch
+    ARGS "${CMAKE_CURRENT_BINARY_DIR}" ENV "ORCHID_NOTES_TITLE=Shopping"
+    OUT "Shopping.*buy milk.*done" NOT_OUT "Notes")
+  orchid_cli_test(example_notes_stops_when_the_folder_is_missing SCRIPT examples/notes.orch
+    ARGS "${CMAKE_CURRENT_BINARY_DIR}/no_such_folder" EXIT 1
+    ERR "error: cannot write.*the folder does not exist" NOT_OUT "done")
   # The check tool must accept the example program.
   add_test(NAME example_checks COMMAND orchidcheck ${CMAKE_CURRENT_SOURCE_DIR}/examples/geometry.orch)
 endif()

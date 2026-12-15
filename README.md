@@ -24,20 +24,21 @@ print "Total area: ${total [Circle 1.0, Rect (2.0, 3.0)]}";;
 
 ## Status
 
-| Area                                                              | State                            |
-| ----------------------------------------------------------------- | -------------------------------- |
-| Lexer, parser, syntax tree                                        | Implemented                      |
-| Name resolver (names, constructors, type names and arities)       | Implemented                      |
-| Tree-walking interpreter                                          | Implemented                      |
-| `orchid` program runner                                           | Implemented                      |
-| C++ host functions without types (`define_function`, `call`)      | Implemented                      |
-| Standard library                                                  | Small: `print`, `List`, `String` |
-| Types for the host: `Ty`, signatures, unifier (internal)          | Implemented                      |
-| Typed host API (`define`, `Overloads`, `Convert<T>`)              | Implemented                      |
-| Type checker: annotations first, then inference                   | Planned                          |
-| Blame for typed/untyped boundaries                                | Planned                          |
-| Standalone programs: file I/O, arguments, modules, larger library | Planned                          |
-| Bytecode VM, hot reload                                           | Planned                          |
+| Area                                                                                         | State                            |
+| -------------------------------------------------------------------------------------------- | -------------------------------- |
+| Lexer, parser, syntax tree                                                                   | Implemented                      |
+| Name resolver (names, constructors, type names and arities)                                  | Implemented                      |
+| Tree-walking interpreter                                                                     | Implemented                      |
+| `orchid` program runner                                                                      | Implemented                      |
+| C++ host functions without types (`define_function`, `call`)                                 | Implemented                      |
+| Standard library                                                                             | Small: `print`, `List`, `String` |
+| Types for the host: `Ty`, signatures, unifier (internal)                                     | Implemented                      |
+| Typed host API (`define`, `Overloads`, `Convert<T>`)                                         | Implemented                      |
+| Type checker: annotations first, then inference                                              | Planned                          |
+| Blame for typed/untyped boundaries                                                           | Planned                          |
+| System library `orchid_sys`: `Env`, `Process`, `File`, exit codes                            | Implemented                      |
+| Standalone programs: modules, `Option` and `Result` functions, larger library, `Process.run` | Planned                          |
+| Bytecode VM, hot reload                                                                      | Planned                          |
 
 Type annotations are parsed and their names are checked, but the interpreter does not check types yet.
 
@@ -90,6 +91,8 @@ If your compiler does not have a sanitizer runtime, add `-DORCHID_SANITIZE=OFF`.
 ```cmake
 add_subdirectory(orchid)   # or FetchContent
 target_link_libraries(my_app PRIVATE orchid::orchid)
+# Only if the scripts may use files, arguments, or exit codes (see "System modules"):
+target_link_libraries(my_app PRIVATE orchid::sys)
 ```
 
 When Orchid is not the top-level project, its tests, tools and sanitizers are disabled, and its compiler warnings do not apply to your code.
@@ -117,37 +120,43 @@ echo 'let x = 1 + 2 * 3;;' | ./build/parsedump     # (def x () (+ 1 (* 2 3)))
 echo 'let total = 1;; let y = totl;;' | ./build/orchidcheck
 ```
 
-`orchid` runs a program. It prints errors to the standard error stream, with a stack trace for run-time errors. The exit code is 0 for success and 1 for an error:
+`orchid` runs a program. It prints errors to the standard error stream, with a stack trace for run-time errors. The arguments after the file name go to the program (see [System modules](#system-modules)). The exit code is 0 for success, the code of `Process.exit` when the program stops that way, 1 for a syntax, name, or run-time error, and 2 for a wrong command line or a file that cannot be read:
 
 ```sh
 ./build/orchid examples/people.orch
+./build/orchid examples/notes.orch /tmp          # `/tmp` is Env.args ()
 echo 'print (List.sum [1, 2, 3]);;' | ./build/orchid
+echo 'print (Env.args ());;' | ./build/orchid - one two
 ```
 
 ## Layout
 
-| Path                             | Contents                                                                     |
-| -------------------------------- | ---------------------------------------------------------------------------- |
-| `include/orchid/token.hpp`       | Token kinds, `Span` (source position), `Token`                               |
-| `include/orchid/lexer.hpp`       | `lex(source)` returns tokens and diagnostics                                 |
-| `include/orchid/ast.hpp`         | Syntax tree: types, patterns, expressions, items                             |
-| `include/orchid/parser.hpp`      | `parse(source)` returns a programme and diagnostics                          |
-| `include/orchid/resolver.hpp`    | `resolve(program)` checks names, constructors and types                      |
-| `tools/orchidcheck.cpp`          | Syntax and name checker                                                      |
-| `tests/`                         | Lexer, parser and resolver tests (small built-in test harness)               |
-| `include/orchid/value.hpp`       | `Value`: the run-time values, and how to print and compare them              |
-| `include/orchid/interpreter.hpp` | `Interpreter`: run a program, define host functions, call script functions   |
-| `include/orchid/types.hpp`       | Semantic types (`Ty`), unifier, `compatible()`, signature parser             |
-| `include/orchid/signatures.hpp`  | Type signatures of the built-in functions                                    |
-| `include/orchid/host.hpp`        | Typed host API: `define`, `Overloads`, `Convert<T>`                          |
-| `tools/orchid.cpp`               | Program runner                                                               |
-| `examples/people.orch`           | Example program that the interpreter runs                                    |
-| `include/orchid/diagnostics.hpp` | `Diagnostic`, `Severity` and the error printer                               |
-| `src/`                           | Implementation                                                               |
-| `tools/lexdump.cpp`              | Token-dump tool                                                              |
-| `tools/parsedump.cpp`            | Syntax-tree dump tool                                                        |
-| `tests/`                         | Lexer, parser, resolver, and interpreter tests (small built-in test harness) |
-| `examples/geometry.orch`         | Example programme that uses all syntax                                       |
+| Path                                 | Contents                                                                     |
+| ------------------------------------ | ---------------------------------------------------------------------------- |
+| `include/orchid/token.hpp`           | Token kinds, `Span` (source position), `Token`                               |
+| `include/orchid/lexer.hpp`           | `lex(source)` returns tokens and diagnostics                                 |
+| `include/orchid/ast.hpp`             | Syntax tree: types, patterns, expressions, items                             |
+| `include/orchid/parser.hpp`          | `parse(source)` returns a programme and diagnostics                          |
+| `include/orchid/resolver.hpp`        | `resolve(program)` checks names, constructors and types                      |
+| `tools/orchidcheck.cpp`              | Syntax and name checker                                                      |
+| `tests/`                             | Lexer, parser and resolver tests (small built-in test harness)               |
+| `include/orchid/value.hpp`           | `Value`: the run-time values, and how to print and compare them              |
+| `include/orchid/interpreter.hpp`     | `Interpreter`: run a program, define host functions, call script functions   |
+| `include/orchid/types.hpp`           | Semantic types (`Ty`), unifier, `compatible()`, signature parser             |
+| `include/orchid/signatures.hpp`      | Type signatures of the built-in functions                                    |
+| `include/orchid/host.hpp`            | Typed host API: `define`, `Overloads`, `Convert<T>`                          |
+| `tools/orchid.cpp`                   | Program runner                                                               |
+| `include/orchid/sys.hpp`             | System library: `add_env_module`, `add_process_module`, `add_file_module`    |
+| `src/sys.cpp`                        | The `Env`, `Process`, and `File` modules (the `orchid_sys` library)          |
+| `tests/cli/`, `tests/cli_test.cmake` | Scripts and the test runner for the `orchid` program (arguments, exit codes) |
+| `examples/notes.orch`                | Example program that uses `Env`, `File`, and `Process`                       |
+| `examples/people.orch`               | Example program that the interpreter runs                                    |
+| `include/orchid/diagnostics.hpp`     | `Diagnostic`, `Severity` and the error printer                               |
+| `src/`                               | Implementation                                                               |
+| `tools/lexdump.cpp`                  | Token-dump tool                                                              |
+| `tools/parsedump.cpp`                | Syntax-tree dump tool                                                        |
+| `tests/`                             | Lexer, parser, resolver, and interpreter tests (small built-in test harness) |
+| `examples/geometry.orch`             | Example programme that uses all syntax                                       |
 
 Source files use the `.orch` extension.
 
@@ -204,6 +213,7 @@ The resolver does not modify the tree. It performs checks and reports errors wit
 - **Errors** carry the line and column of the code that failed, and a stack trace. A tail call replaces its frame in the trace.
 - **Stack limit.** The interpreter counts the stack it uses. When a script nests too deeply, it gives an error, not a crash (`Limits::max_stack_bytes`, 512 KB by default). The host stack must be clearly larger than this budget. The `orchid` tool starts the interpreter with a bigger budget.
 - **Host calls.** `call` and `force` start clean each time. After an error, the result is unit and `failed()` is true. `take_error()` returns the message, position, and stack trace, and clears the error.
+- **Requested exit.** `Interpreter::request_exit(code)` stops the run cleanly. It unwinds like an error, so every C++ destructor runs, and it never ends the host program. `RunResult::exit_code` has the code, `error` stays empty, and `ok()` is true. A normal end and an error have no exit code. The first stop counts: after an error, or an earlier exit request, `request_exit` does nothing. After an exit, the interpreter keeps its globals and can run again. A host that uses `call` directly reads `exit_code()` when `failed()` is true. `take_error()` clears an exit request too.
 - **Memory** is not limited. `List.range` makes at most 10,000,000 items.
 - **Reference cycles leak.** Values are counted by reference, so a cycle made with `ref` (a ref that holds a function that holds the ref) is never freed. Break the cycle by hand, or keep such values for the life of the program. A later stage may add a cycle collector.
 - **Values must not live longer than their interpreter.** A `Value` that the host keeps after the `Interpreter` is destroyed may point to freed program text.
@@ -284,3 +294,65 @@ orchid::define(interp, "show", show, &error);   // or define(interp, "Mod", "sho
 - Widening may not decide between two overloads. `int -> float -> string` and `float -> int -> string` are refused, because the call `f 1 2` fits both only by widening an `int` to a `float`. `int -> string` and `float -> string` are accepted, because `f 1` is an exact match for the first. The check is careful, so it can refuse a set that would work in practice.
 - The interpreter picks the overload at each call from the argument values. An exact match wins. If there is none, it tries again with an `int` widened to a `float`. Registration makes sure that at most one overload fits. If none fits, the call is an error that lists the choices.
 - The overloads are fixed by the `define` call. You cannot add to them later.
+
+## System modules
+
+Scripts reach the operating system through three modules: `Env`, `Process`, and `File`. They are in a separate library, `orchid_sys` (`orchid::sys` in CMake), and the core library never uses them. The `orchid` program adds all three. A host that embeds Orchid adds only the modules it wants, one by one. A script cannot use a module that the host did not add. The resolver reports an unknown module before the script runs.
+
+```cpp
+#include "orchid/sys.hpp"
+
+orchid::Interpreter interp;
+std::string error;
+orchid::add_env_module(interp, {"one", "two"}, &error);   // Env: with these arguments
+orchid::add_process_module(interp, {}, &error);           // Process: standard streams
+// File is not added, so this script cannot read or write any file.
+```
+
+Every `add_*` function belongs to one `Interpreter`. It returns `false` and sets `error` when a name is already taken. Then it adds nothing, so a module is added in full or not at all. The functions use the typed host API, so a wrong argument gives the usual error message, for example `File.read: argument 1: expected string, but got int 1`.
+
+**Failures are values.** A failure that can happen in a correct program, such as a missing file, is not a script error. The function returns `Error message`, and the script chooses what to do. A mistake in the program, such as a wrong argument type, is still a script error with a stack trace.
+
+```
+match File.read "notes.txt" with
+| Ok text -> print text
+| Error why -> print "problem: ${why}";;
+```
+
+### Env
+
+| Function   | Type                      | Meaning                                                                   |
+| ---------- | ------------------------- | ------------------------------------------------------------------------- |
+| `Env.args` | `unit -> string list`     | The program arguments. For `orchid file.orch a b`, it gives `["a", "b"]`. |
+| `Env.get`  | `string -> string option` | The value of an environment variable, or `None`.                          |
+
+A name that cannot be a variable name (empty, or with `=`) gives `None`. The host gives the arguments to `add_env_module`.
+
+### Process
+
+| Function            | Type                    | Meaning                                                        |
+| ------------------- | ----------------------- | -------------------------------------------------------------- |
+| `Process.exit`      | `int -> 'a`             | Stops the script now, with an exit code from 0 to 255.         |
+| `Process.read_line` | `unit -> string option` | The next line of standard input, or `None` at the end.         |
+| `Process.read_all`  | `unit -> string`        | All the rest of standard input.                                |
+| `Process.eprint`    | `string -> unit`        | A line on standard error. (`print` writes to standard output.) |
+
+`Process.exit` asks the interpreter to stop (`Interpreter::request_exit`). The script stops cleanly: C++ destructors run, and an embedding host program is not ended. `RunResult::exit_code` has the code, and the `orchid` program uses it as its own exit code. A code outside 0 to 255 is a script error, because that range is the same on every platform. `read_line` removes the end of line (`\n` or `\r\n`). Its last line can lack the end of line. A host can give other streams with `ProcessStreams{&in, &err}`. The streams must live as long as the interpreter.
+
+### File
+
+| Function      | Type                                        | Meaning                                                     |
+| ------------- | ------------------------------------------- | ----------------------------------------------------------- |
+| `File.read`   | `string -> (string, string) result`         | The contents of a file.                                     |
+| `File.write`  | `string -> string -> (unit, string) result` | Path, then text. Makes or replaces the file.                |
+| `File.append` | `string -> string -> (unit, string) result` | Path, then text. Adds at the end. Makes the file if needed. |
+| `File.exists` | `string -> bool`                            | A file or folder is there.                                  |
+| `File.remove` | `string -> (unit, string) result`           | Deletes a file. It refuses a folder.                        |
+
+The error message names the path and the reason, for example `cannot read 'a.txt': no such file`. The reasons for the common cases are the same on every platform: no such file, it is a folder, the folder does not exist, the path is empty. Files are read and written as bytes, with no change to line endings. Paths are UTF-8. A relative path starts in the current folder of the program.
+
+### Not implemented yet
+
+`Process.run` (starting another program) is not implemented. It needs its own design, because it must be portable and it is a security decision for the host. `Option` and `Result` functions (`Option.map`, `Result.map`, and so on), more `String` and `List` functions, and `Math` come after this step.
+
+See `examples/notes.orch` for a program that uses all three modules.
