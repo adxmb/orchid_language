@@ -229,6 +229,49 @@ TEST(options) {
   CHECK_EQ(show_value(out), "Some \"s\"");
 }
 
+TEST(unit_and_results) {
+  std::monostate u;
+  CHECK_EQ(read(Value(), u), "");
+  CHECK_EQ(read(Value::integer(1), u), "f: argument 1: expected unit, but got int 1");
+  Value out;
+  CHECK_EQ(write(std::monostate{}, out), "");
+  CHECK_EQ(show_value(out), "()");
+  CHECK_EQ(to_string(*Convert<std::monostate>::type()), "unit");
+
+  using R = Result<int, std::string>;
+  CHECK_EQ(to_string(*Convert<R>::type()), "(int, string) result");
+  R r;
+  CHECK_EQ(read(Value::ctor("Ok", Value::integer(7)), r), "");
+  CHECK(r.is_ok());
+  CHECK_EQ(r.ok_value(), 7);
+  CHECK_EQ(read(Value::ctor("Error", Value::string("bad")), r), "");
+  CHECK(!r.is_ok());
+  CHECK_EQ(r.error_value(), "bad");
+  CHECK_EQ(read(Value::integer(7), r),
+           "f: argument 1: expected (int, string) result, but got int 7");
+  CHECK_EQ(read(Value::ctor("Ok", Value::string("x")), r),
+           "f: argument 1: expected (int, string) result, but the value in Ok is string \"x\"");
+  CHECK_EQ(read(Value::ctor("Error", Value::integer(1)), r),
+           "f: argument 1: expected (int, string) result, but the value in Error is int 1");
+  CHECK_EQ(read(Value::ctor("Ok"), r), "f: argument 1: expected (int, string) result, but got Ok");
+  CHECK_EQ(read(Value::ctor("Some", Value::integer(1)), r),
+           "f: argument 1: expected (int, string) result, but got Some 1");
+
+  CHECK_EQ(write(R::Ok(5), out), "");
+  CHECK_EQ(show_value(out), "Ok 5");
+  CHECK_EQ(write(R::Error("no"), out), "");
+  CHECK_EQ(show_value(out), "Error \"no\"");
+  // A unit result, and a result inside a list.
+  CHECK_EQ(write(Result<std::monostate, std::string>::Ok({}), out), "");
+  CHECK_EQ(show_value(out), "Ok ()");
+  std::vector<R> many = {R::Ok(1), R::Error("e")};
+  CHECK_EQ(write(many, out), "");
+  CHECK_EQ(show_value(out), "[Ok 1, Error \"e\"]");
+  // A small integer type inside a result.
+  CHECK_EQ(write(Result<uint8_t, std::string>::Ok(7), out), "");
+  CHECK_EQ(show_value(out), "Ok 7");
+}
+
 TEST(tuples_and_pairs) {
   std::pair<int, std::string> p;
   Value v = Value::tuple({Value::integer(1), Value::string("a")});
@@ -696,6 +739,59 @@ TEST(a_value_result_is_checked_against_the_declared_type) {
   CHECK(define(interp, "any", "int -> dyn",
                [](int x) { return x > 0 ? Value::integer(x) : Value::string("s"); }));
   CHECK_EQ(run(interp, "any 0;;").value, "\"s\"");
+}
+
+TEST(a_host_function_can_return_a_result) {
+  Interpreter interp;
+  std::string error;
+  CHECK(define(
+      interp, "parse", "string -> (int, string) result",
+      [](const std::string& s) {
+        using R = Result<int, std::string>;
+        if (s == "1") return R::Ok(1);
+        return R::Error("cannot read '" + s + "'");
+      },
+      &error));
+  CHECK_EQ(error, "");
+  CHECK_EQ(run(interp, "parse \"1\";;").value, "Ok 1");
+  CHECK_EQ(run(interp, "parse \"x\";;").value, "Error \"cannot read 'x'\"");
+  Outcome o = run(interp,
+                  "match parse \"x\" with\n"
+                  "| Ok n -> print \"number ${n}\"\n"
+                  "| Error e -> print \"problem: ${e}\";;");
+  CHECK_EQ(o.error, "");
+  CHECK_EQ(o.output, "problem: cannot read 'x'\n");
+}
+
+TEST(a_result_with_unit_and_a_result_argument) {
+  Interpreter interp;
+  CHECK(define(interp, "check", "bool -> (unit, string) result", [](bool good) {
+    return good ? Result<std::monostate, std::string>::Ok({})
+                : Result<std::monostate, std::string>::Error("not good");
+  }));
+  CHECK_EQ(run(interp, "check true;;").value, "Ok ()");
+  CHECK_EQ(run(interp, "check false;;").value, "Error \"not good\"");
+  // A result as an argument.
+  CHECK(define(
+      interp, "describe", "(int, string) result -> string", [](const Result<int, std::string>& r) {
+        return r.is_ok() ? "ok " + std::to_string(r.ok_value()) : "error " + r.error_value();
+      }));
+  CHECK_EQ(run(interp, "describe (Ok 3);;").value, "\"ok 3\"");
+  CHECK_EQ(run(interp, "describe (Error \"x\");;").value, "\"error x\"");
+  CHECK_EQ(run(interp, "describe 3;;").error,
+           "describe: argument 1: expected (int, string) result, but got int 3");
+}
+
+TEST(a_result_signature_must_match_the_cpp_result_type) {
+  Interpreter interp;
+  std::string error;
+  CHECK(!define(
+      interp, "f", "int -> (int, string) result",
+      [](int x) { return Result<std::string, std::string>::Ok(std::to_string(x)); }, &error));
+  CHECK(error.find("result") != std::string::npos);
+  CHECK(!define(
+      interp, "g", "int -> int", [](int x) { return Result<int, std::string>::Ok(x); }, &error));
+  CHECK(error.find("result") != std::string::npos);
 }
 
 // ---------- Overloads ----------

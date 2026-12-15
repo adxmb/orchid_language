@@ -58,7 +58,7 @@ target_include_directories(orchid_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 target_compile_features(orchid_lib PUBLIC cxx_std_17)
 target_link_libraries(orchid_lib PRIVATE orchid_options)
 
-# The system library. Its modules reach the operating system (Env now; Process and File later).
+# The system library. Its modules reach the operating system (Env, Process, and File).
 # It is separate from the core library, so a host chooses whether to link it, and which
 # modules to add. Host programs link to orchid::sys.
 add_library(orchid_sys src/sys.cpp)
@@ -186,6 +186,14 @@ if(ORCHID_BUILD_TESTS)
   orchid_cli_test(cli_process_eprint_uses_standard_error SCRIPT tests/cli/eprint.orch
     ERR "goes to standard error" NOT_ERR "standard output" OUT "goes to standard output"
     NOT_OUT "standard error")
+  # File: files in the build folder. A failure is a value, and a mistake is a script error.
+  orchid_cli_test(cli_file_works_with_a_file SCRIPT tests/cli/files.orch
+    ARGS "${CMAKE_CURRENT_BINARY_DIR}"
+    OUT "exists before: false.*exists after: true.*read: 8 bytes.*exists at the end: false")
+  orchid_cli_test(cli_file_errors_are_values SCRIPT tests/cli/file_missing.orch
+    ARGS "${CMAKE_CURRENT_BINARY_DIR}" EXIT 4 ERR "cannot read.*no such file" NOT_OUT "never")
+  orchid_cli_test(cli_file_mistakes_are_script_errors SCRIPT tests/cli/file_type_error.orch
+    EXIT 1 ERR "File.read: argument 1: expected string")
   # The check tool must accept the example program.
   add_test(NAME example_checks COMMAND orchidcheck ${CMAKE_CURRENT_SOURCE_DIR}/examples/geometry.orch)
 endif()

@@ -63,4 +63,32 @@ struct ProcessStreams {
 // of the input as it is. `eprint` writes the text and a new line, and flushes the stream.
 bool add_process_module(Interpreter& interp, const ProcessStreams& streams = {},
                         std::string* error = nullptr);
+
+// Adds the module `File`:
+//
+//   File.read   : string -> (string, string) result        the contents of a file
+//   File.write  : string -> string -> (unit, string) result   path, then text: replaces the file
+//   File.append : string -> string -> (unit, string) result   path, then text: adds at the end
+//   File.exists : string -> bool                            a file or a folder is there
+//   File.remove : string -> (unit, string) result           deletes a file
+//
+// A file that cannot be read, written, or removed is not a script error. It is an
+// `Error message` value, so the script can decide what to do:
+//
+//   match File.read "notes.txt" with
+//   | Ok text -> print text
+//   | Error why -> print "problem: ${why}";;
+//
+// The message names the path and the reason, for example
+// `cannot read 'notes.txt': no such file`. The wording of the reason is the same on every
+// platform for the common cases (no such file, a folder instead of a file, a folder that does
+// not exist, a path that is empty). A mistake in the program, such as a path that is not a
+// string, is still a script error.
+//
+// Files are read and written as bytes, with no change of line endings. An Orchid string is a
+// sequence of bytes, and paths are UTF-8 on every platform. `File.write` makes the file when
+// it does not exist, and replaces its contents when it does. `File.append` makes the file when
+// it does not exist. `File.remove` deletes files only. It refuses a folder.
+// Relative paths are relative to the current folder of the host program.
+bool add_file_module(Interpreter& interp, std::string* error = nullptr);
 }  // namespace orchid

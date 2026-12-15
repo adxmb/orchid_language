@@ -42,6 +42,15 @@
 //
 // The host does not keep global state: every registration belongs to one Interpreter.
 //
+// A function that can fail in an expected way (a missing file, say) returns a `Result`, which
+// the script sees as an Orchid `result` value (`Ok x` or `Error e`):
+//
+//   define(interp, "parse", "string -> (int, string) result",
+//          [](const std::string& s) { return Result<int, std::string>::Ok(std::stoi(s)); });
+//
+// `std::monostate` is the C++ type of the unit value `()`, for example in
+// `Result<std::monostate, std::string>`, the C++ type of `(unit, string) result`.
+//
 // Not supported yet: std::string_view (the string can be gone before the script uses it),
 // records and structs (a later stage), and functions (step 7).
 
@@ -57,6 +66,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "orchid/interpreter.hpp"
@@ -323,6 +333,101 @@ struct Convert<std::optional<T>> {
       return false;
     }
     out = Value::ctor("Some", std::move(inner));
+    return true;
+  }
+};
+
+// ---------- unit ----------
+
+// `std::monostate` is the C++ type of the unit value `()`. (A function that returns `void`
+// already gives unit. This type is for the inside of other types, such as a `Result`.)
+template <>
+struct Convert<std::monostate> {
+  static TyPtr type() { return Ty::unit(); }
+  static bool from_value(const Value& v, std::monostate&, Mismatch& m) {
+    if (!v.is_unit()) {
+      m.what = describe_value(v);
+      return false;
+    }
+    return true;
+  }
+  static bool to_value(std::monostate, Value& out, Mismatch&) {
+    out = Value();
+    return true;
+  }
+};
+
+// ---------- result ----------
+
+// The C++ side of the Orchid type `(T, E) result`: either `Ok` with a T, or `Error` with an E.
+// Use it for the expected failures of a host function, so that the script can handle them
+// with `match`. (A mistake in the program, such as a wrong argument, is a script error.)
+//
+//   Result<std::string, std::string> r = Result<std::string, std::string>::Ok("text");
+//   Result<std::string, std::string> f = Result<std::string, std::string>::Error("no such file");
+template <class T, class E>
+class Result {
+ public:
+  static Result Ok(T value) {
+    return Result(std::variant<T, E>(std::in_place_index<0>, std::move(value)));
+  }
+  static Result Error(E value) {
+    return Result(std::variant<T, E>(std::in_place_index<1>, std::move(value)));
+  }
+
+  Result() = default;  // an `Ok` with a default T, so that `Convert` can fill it in
+
+  bool is_ok() const { return state_.index() == 0; }
+  const T& ok_value() const { return std::get<0>(state_); }
+  const E& error_value() const { return std::get<1>(state_); }
+
+ private:
+  explicit Result(std::variant<T, E> state) : state_(std::move(state)) {}
+  std::variant<T, E> state_;
+};
+
+template <class T, class E>
+struct Convert<Result<T, E>> {
+  static TyPtr type() { return Ty::result(Convert<T>::type(), Convert<E>::type()); }
+
+  static bool from_value(const Value& v, Result<T, E>& out, Mismatch& m) {
+    if (v.is_ctor() && v.as_ctor().has_arg && v.as_ctor().name == "Ok") {
+      T x{};
+      if (!Convert<T>::from_value(v.as_ctor().arg, x, m)) {
+        m.in("value in Ok");
+        return false;
+      }
+      out = Result<T, E>::Ok(std::move(x));
+      return true;
+    }
+    if (v.is_ctor() && v.as_ctor().has_arg && v.as_ctor().name == "Error") {
+      E x{};
+      if (!Convert<E>::from_value(v.as_ctor().arg, x, m)) {
+        m.in("value in Error");
+        return false;
+      }
+      out = Result<T, E>::Error(std::move(x));
+      return true;
+    }
+    m.what = describe_value(v);
+    return false;
+  }
+
+  static bool to_value(Result<T, E> x, Value& out, Mismatch& m) {
+    Value inner;
+    if (x.is_ok()) {
+      if (!Convert<T>::to_value(x.ok_value(), inner, m)) {
+        m.in("value in Ok");
+        return false;
+      }
+      out = Value::ctor("Ok", std::move(inner));
+    } else {
+      if (!Convert<E>::to_value(x.error_value(), inner, m)) {
+        m.in("value in Error");
+        return false;
+      }
+      out = Value::ctor("Error", std::move(inner));
+    }
     return true;
   }
 };

@@ -2,9 +2,14 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <optional>
+#include <system_error>
+#include <variant>
+#include <version>
 
 #include "orchid/host.hpp"
 
@@ -105,6 +110,125 @@ bool add_process_module(Interpreter& interp, const ProcessStreams& streams, std:
                    err->flush();
                  },
                  error);
+  return ok;
+}
+
+// ---------- File ----------
+
+namespace {
+
+namespace fs = std::filesystem;
+
+using Text = Result<std::string, std::string>;
+using Done = Result<std::monostate, std::string>;
+
+// Paths are UTF-8 in scripts. On Windows, a plain `std::string` path would be read in the
+// current code page, so we say that the bytes are UTF-8. On other systems it changes nothing.
+fs::path to_path(const std::string& s) {
+#if defined(__cpp_lib_char8_t)
+  return fs::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+#else
+  return fs::path(s);
+#endif
+}
+
+// "cannot read 'a.txt': no such file"
+std::string failure(const char* action, const std::string& path, const std::string& reason) {
+  return std::string("cannot ") + action + " '" + path + "': " + reason;
+}
+
+// A reason that is the same on every platform, for the cases that a script can act on.
+// `parent_matters` is true when the file does not exist yet and the folder around it is the
+// likely problem (writing).
+std::string reason_for(const fs::path& p, bool parent_matters) {
+  std::error_code ec;
+  if (fs::is_directory(p, ec)) return "it is a folder";
+  if (!fs::exists(p, ec)) {
+    if (!parent_matters) return "no such file";
+    fs::path parent = p.parent_path();
+    if (!parent.empty() && !fs::exists(parent, ec)) return "the folder does not exist";
+    return "the file cannot be created (check the permissions)";
+  }
+  return "the file cannot be opened (check the permissions)";
+}
+
+// An empty path, or a path with a null character, cannot be a file name.
+std::optional<std::string> bad_path(const std::string& path) {
+  if (path.empty()) return "the path is empty";
+  if (path.find('\0') != std::string::npos) return "the path has a null character";
+  return std::nullopt;
+}
+
+Text read_file(const std::string& path) {
+  if (auto why = bad_path(path)) return Text::Error(failure("read", path, *why));
+  fs::path p = to_path(path);
+  std::error_code ec;
+  if (fs::is_directory(p, ec)) return Text::Error(failure("read", path, "it is a folder"));
+  std::ifstream file(p, std::ios::binary);
+  if (!file) return Text::Error(failure("read", path, reason_for(p, false)));
+  std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (file.bad()) return Text::Error(failure("read", path, "the file cannot be read"));
+  return Text::Ok(std::move(text));
+}
+
+Done write_file(const std::string& path, const std::string& text, bool append) {
+  const char* action = append ? "append to" : "write";
+  if (auto why = bad_path(path)) return Done::Error(failure(action, path, *why));
+  fs::path p = to_path(path);
+  std::ios::openmode mode = std::ios::binary | std::ios::out;
+  mode |= append ? std::ios::app : std::ios::trunc;
+  std::ofstream file(p, mode);
+  if (!file) return Done::Error(failure(action, path, reason_for(p, true)));
+  file.write(text.data(), static_cast<std::streamsize>(text.size()));
+  file.flush();
+  if (!file) return Done::Error(failure(action, path, "the data could not be written"));
+  return Done::Ok({});
+}
+
+bool file_exists(const std::string& path) {
+  if (bad_path(path)) return false;
+  std::error_code ec;
+  bool found = fs::exists(to_path(path), ec);
+  return !ec && found;
+}
+
+Done remove_file(const std::string& path) {
+  if (auto why = bad_path(path)) return Done::Error(failure("remove", path, *why));
+  fs::path p = to_path(path);
+  std::error_code ec;
+  if (fs::is_directory(p, ec)) return Done::Error(failure("remove", path, "it is a folder"));
+  bool removed = fs::remove(p, ec);
+  if (ec) return Done::Error(failure("remove", path, ec.message()));
+  if (!removed) return Done::Error(failure("remove", path, "no such file"));
+  return Done::Ok({});
+}
+
+}  // namespace
+
+bool add_file_module(Interpreter& interp, std::string* error) {
+  if (!names_free(interp, "File", {"read", "write", "append", "exists", "remove"}, error))
+    return false;
+  bool ok = define(
+      interp, "File", "read", "string -> (string, string) result",
+      [](const std::string& path) { return read_file(path); }, error);
+  ok = ok && define(
+                 interp, "File", "write", "string -> string -> (unit, string) result",
+                 [](const std::string& path, const std::string& text) {
+                   return write_file(path, text, false);
+                 },
+                 error);
+  ok = ok && define(
+                 interp, "File", "append", "string -> string -> (unit, string) result",
+                 [](const std::string& path, const std::string& text) {
+                   return write_file(path, text, true);
+                 },
+                 error);
+  ok = ok && define(
+                 interp, "File", "exists", "string -> bool",
+                 [](const std::string& path) { return file_exists(path); }, error);
+  ok = ok && define(
+                 interp, "File", "remove", "string -> (unit, string) result",
+                 [](const std::string& path) { return remove_file(path); }, error);
   return ok;
 }
 

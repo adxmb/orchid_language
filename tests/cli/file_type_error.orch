@@ -1,0 +1,2 @@
+// A mistake in the program (a path that is not a string) is a script error with exit code 1
+File.read 42;;

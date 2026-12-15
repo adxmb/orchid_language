@@ -60,7 +60,8 @@ int main(int argc, char** argv) {
   orchid::Interpreter interpreter;
   std::string setup_error;
   if (!orchid::add_env_module(interpreter, script_args, &setup_error) ||
-      !orchid::add_process_module(interpreter, {}, &setup_error)) {
+      !orchid::add_process_module(interpreter, {}, &setup_error) ||
+      !orchid::add_file_module(interpreter, &setup_error)) {
     std::cerr << "orchid: " << setup_error << '\n';
     return 2;
   }

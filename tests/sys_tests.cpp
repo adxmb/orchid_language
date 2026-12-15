@@ -2,7 +2,10 @@
 // These tests use the library as an embedding host would. The `orchid` program is tested
 // separately (tests/cli_test.cmake).
 
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -53,6 +56,45 @@ void unset_env(const std::string& name) {
   unsetenv(name.c_str());
 #endif
 }
+
+// A folder for the files of one test. It is removed when the test ends.
+class TempFolder {
+ public:
+  TempFolder() {
+    static int counter = 0;
+    auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    path_ = std::filesystem::temp_directory_path() /
+            ("orchid_sys_test_" + std::to_string(stamp) + "_" + std::to_string(++counter));
+    std::filesystem::create_directories(path_);
+  }
+  ~TempFolder() {
+    std::error_code ec;
+    std::filesystem::remove_all(path_, ec);
+  }
+  TempFolder(const TempFolder&) = delete;
+  TempFolder& operator=(const TempFolder&) = delete;
+
+  // The path of a file in the folder, as text for a script. It has forward slashes, which
+  // Windows accepts too, so that no backslash needs escaping.
+  std::string file(const std::string& name) const { return (path_ / name).generic_string(); }
+  std::string folder() const { return path_.generic_string(); }
+
+ private:
+  std::filesystem::path path_;
+};
+
+std::string read_bytes(const std::string& path) {
+  std::ifstream f(std::filesystem::path(path), std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+
+void write_bytes(const std::string& path, const std::string& bytes) {
+  std::ofstream f(std::filesystem::path(path), std::ios::binary);
+  f << bytes;
+}
+
+// The text of an Orchid string literal for a path.
+std::string lit(const std::string& s) { return "\"" + s + "\""; }
 
 }  // namespace
 
@@ -379,6 +421,220 @@ TEST(adding_process_twice_is_an_error_and_a_taken_name_stops_the_module) {
   CHECK_EQ(error, "Process.eprint is already defined");
   // Nothing was added: `Process.exit` is still unknown.
   CHECK(run(other, "Process.exit 1;;").error.find("exit") != std::string::npos);
+}
+
+// ---------- File ----------
+
+TEST(file_write_then_read_gives_the_same_text) {
+  TempFolder dir;
+  Interpreter interp;
+  std::string error;
+  CHECK(add_file_module(interp, &error));
+  CHECK_EQ(error, "");
+  const std::string path = lit(dir.file("a.txt"));
+  CHECK_EQ(run(interp, "File.write " + path + " \"one\\ntwo\\n\";;").value, "Ok ()");
+  CHECK_EQ(run(interp, "File.read " + path + ";;").value, "Ok \"one\\ntwo\\n\"");
+  CHECK_EQ(read_bytes(dir.file("a.txt")), "one\ntwo\n");  // the file on the disk
+}
+
+TEST(file_functions_do_not_change_line_endings_or_bytes) {
+  TempFolder dir;
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  const std::string path = lit(dir.file("bytes.bin"));
+  CHECK_EQ(run(interp, "File.write " + path + " \"a\\r\\nb\";;").value, "Ok ()");
+  CHECK_EQ(read_bytes(dir.file("bytes.bin")), std::string("a\r\nb"));  // 4 bytes, no change
+  CHECK_EQ(run(interp, "File.read " + path + ";;").value, "Ok \"a\\r\\nb\"");
+  write_bytes(dir.file("raw.bin"), std::string("x\0y", 3));  // a null byte in the middle
+  Outcome o = run(interp, "match File.read " + lit(dir.file("raw.bin")) +
+                              " with | Ok t -> String.length t | Error _ -> 0 - 1;;");
+  CHECK_EQ(o.value, "3");
+}
+
+TEST(file_write_replaces_and_file_append_adds) {
+  TempFolder dir;
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  const std::string path = lit(dir.file("log.txt"));
+  CHECK_EQ(run(interp, "File.append " + path + " \"first\\n\";;").value, "Ok ()");  // makes it
+  CHECK_EQ(run(interp, "File.append " + path + " \"second\\n\";;").value, "Ok ()");
+  CHECK_EQ(read_bytes(dir.file("log.txt")), "first\nsecond\n");
+  CHECK_EQ(run(interp, "File.write " + path + " \"new\";;").value, "Ok ()");  // replaces
+  CHECK_EQ(read_bytes(dir.file("log.txt")), "new");
+  CHECK_EQ(run(interp, "File.write " + path + " \"\";;").value, "Ok ()");  // empties
+  CHECK_EQ(run(interp, "File.read " + path + ";;").value, "Ok \"\"");
+}
+
+TEST(file_exists_and_file_remove) {
+  TempFolder dir;
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  const std::string path = lit(dir.file("t.txt"));
+  CHECK_EQ(run(interp, "File.exists " + path + ";;").value, "false");
+  CHECK_EQ(run(interp, "File.write " + path + " \"x\";;").value, "Ok ()");
+  CHECK_EQ(run(interp, "File.exists " + path + ";;").value, "true");
+  CHECK_EQ(run(interp, "File.exists " + lit(dir.folder()) + ";;").value, "true");  // a folder
+  CHECK_EQ(run(interp, "File.remove " + path + ";;").value, "Ok ()");
+  CHECK_EQ(run(interp, "File.exists " + path + ";;").value, "false");
+  CHECK(!std::filesystem::exists(std::filesystem::path(dir.file("t.txt"))));
+  CHECK_EQ(run(interp, "File.exists \"\";;").value, "false");
+}
+
+TEST(a_missing_file_is_an_error_value_and_not_a_script_error) {
+  TempFolder dir;
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  const std::string name = dir.file("missing.txt");
+  Outcome o = run(interp, "File.read " + lit(name) + ";;");
+  CHECK_EQ(o.error, "");  // the script did not fail
+  CHECK_EQ(o.value, "Error \"cannot read '" + name + "': no such file\"");
+  Outcome r = run(interp, "File.remove " + lit(name) + ";;");
+  CHECK_EQ(r.error, "");
+  CHECK_EQ(r.value, "Error \"cannot remove '" + name + "': no such file\"");
+}
+
+TEST(file_errors_can_be_handled_with_match) {
+  TempFolder dir;
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  Outcome o = run(interp, "match File.read " + lit(dir.file("nothing.txt")) +
+                              " with\n"
+                              "| Ok text -> print text\n"
+                              "| Error why -> print \"problem: ${String.length why > 0}\";;");
+  CHECK_EQ(o.error, "");
+  CHECK_EQ(o.output, "problem: true\n");
+}
+
+TEST(file_functions_report_folders_and_bad_paths) {
+  TempFolder dir;
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  const std::string folder = dir.folder();
+  CHECK_EQ(run(interp, "File.read " + lit(folder) + ";;").value,
+           "Error \"cannot read '" + folder + "': it is a folder\"");
+  CHECK_EQ(run(interp, "File.write " + lit(folder) + " \"x\";;").value.find("it is a folder") !=
+                   std::string::npos
+               ? "yes"
+               : "no",
+           "yes");
+  CHECK_EQ(run(interp, "File.remove " + lit(folder) + ";;").value,
+           "Error \"cannot remove '" + folder + "': it is a folder\"");
+  CHECK(std::filesystem::exists(std::filesystem::path(folder)));  // it was not removed
+
+  const std::string deep = dir.file("no_such_folder/file.txt");
+  CHECK_EQ(run(interp, "File.write " + lit(deep) + " \"x\";;").value,
+           "Error \"cannot write '" + deep + "': the folder does not exist\"");
+  CHECK_EQ(run(interp, "File.append " + lit(deep) + " \"x\";;").value,
+           "Error \"cannot append to '" + deep + "': the folder does not exist\"");
+
+  CHECK_EQ(run(interp, "File.read \"\";;").value, "Error \"cannot read '': the path is empty\"");
+  CHECK_EQ(run(interp, "File.write \"\" \"x\";;").value,
+           "Error \"cannot write '': the path is empty\"");
+  CHECK_EQ(run(interp, "File.remove \"\";;").value,
+           "Error \"cannot remove '': the path is empty\"");
+  CHECK(run(interp, "File.read \"a\\0b\";;").value.find("null character") != std::string::npos);
+}
+
+TEST(file_functions_check_their_arguments_as_script_errors) {
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  CHECK_EQ(run(interp, "File.read 1;;").error,
+           "File.read: argument 1: expected string, but got int 1");
+  CHECK_EQ(run(interp, "File.write \"a\" 2;;").error,
+           "File.write: argument 2: expected string, but got int 2");
+  CHECK_EQ(run(interp, "File.append 1 \"x\";;").error,
+           "File.append: argument 1: expected string, but got int 1");
+  CHECK_EQ(run(interp, "File.exists true;;").error,
+           "File.exists: argument 1: expected string, but got bool true");
+  CHECK_EQ(run(interp, "File.remove ();;").error,
+           "File.remove: argument 1: expected string, but got unit ()");
+}
+
+TEST(file_functions_allow_partial_application) {
+  TempFolder dir;
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  Outcome o = run(interp, "let save = File.write " + lit(dir.file("p.txt")) +
+                              ";;\n"
+                              "save \"kept\";;");
+  CHECK_EQ(o.value, "Ok ()");
+  CHECK_EQ(read_bytes(dir.file("p.txt")), "kept");
+}
+
+TEST(file_works_with_utf8_paths_and_text) {
+  TempFolder dir;
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  const std::string name = dir.file("caf\xC3\xA9.txt");  // "café.txt" in UTF-8
+  CHECK_EQ(run(interp, "File.write " + lit(name) +
+                           " \"na\xC3\xAF"
+                           "ve\";;")
+               .value,
+           "Ok ()");
+  CHECK_EQ(run(interp, "File.exists " + lit(name) + ";;").value, "true");
+  CHECK_EQ(run(interp, "File.read " + lit(name) + ";;").value,
+           "Ok \"na\xC3\xAF"
+           "ve\"");
+}
+
+// ---------- Registration of File ----------
+
+TEST(file_is_added_separately_from_the_other_modules) {
+  TempFolder dir;
+  Interpreter no_file;
+  CHECK(add_env_module(no_file, {}));
+  CHECK(add_process_module(no_file));
+  // A host that does not add File gives its scripts no way to read or write files.
+  CHECK(run(no_file, "File.read \"x\";;").error.find("File") != std::string::npos);
+  CHECK(run(no_file, "File.write \"x\" \"y\";;").error.find("File") != std::string::npos);
+
+  Interpreter only_file;
+  CHECK(add_file_module(only_file));
+  CHECK(run(only_file, "Env.args ();;").error.find("Env") != std::string::npos);
+  CHECK(run(only_file, "Process.exit 1;;").error.find("Process") != std::string::npos);
+  CHECK_EQ(run(only_file, "File.exists " + lit(dir.folder()) + ";;").value, "true");
+
+  Interpreter all;
+  CHECK(add_env_module(all, {"x"}));
+  CHECK(add_process_module(all));
+  CHECK(add_file_module(all));
+  CHECK_EQ(run(all, "File.exists " + lit(dir.folder()) + ";;").value, "true");
+}
+
+TEST(adding_file_twice_is_an_error_and_a_taken_name_stops_the_module) {
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  std::string error;
+  CHECK(!add_file_module(interp, &error));
+  CHECK_EQ(error, "File.read is already defined");
+
+  Interpreter other;
+  other.define_module_function("File", "remove", 1,
+                               [](Interpreter&, std::vector<Value>&) { return Value(); });
+  CHECK(!add_file_module(other, &error));
+  CHECK_EQ(error, "File.remove is already defined");
+  CHECK(run(other, "File.read \"x\";;").error.find("read") != std::string::npos);  // not added
+}
+
+TEST(a_result_from_file_can_be_used_by_other_host_functions) {
+  TempFolder dir;
+  Interpreter interp;
+  CHECK(add_file_module(interp));
+  CHECK(add_process_module(interp));
+  Outcome o = run(interp, "let path = " + lit(dir.file("c.txt")) +
+                              ";;\n"
+                              "let _ = File.write path \"3\";;\n"
+                              "match File.read path with\n"
+                              "| Ok text -> print \"read ${text}\"\n"
+                              "| Error why -> Process.exit 4;;");
+  CHECK_EQ(o.error, "");
+  CHECK_EQ(o.output, "read 3\n");
+  CHECK(!o.exit_code.has_value());
+  Outcome bad = run(interp, "match File.read " + lit(dir.file("nope")) +
+                                " with\n"
+                                "| Ok text -> print text\n"
+                                "| Error why -> Process.exit 4;;");
+  CHECK_EQ(bad.exit_code.value_or(-1), 4);
 }
 
 int main() { return harness::run_all(); }

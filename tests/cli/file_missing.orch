@@ -1,0 +1,8 @@
+// A missing file is a value. The prgram handles it and chooses its own exit code
+let folder = match Env.args () with
+| dir :: _ -> dir
+| [] -> ".";;
+match File.read "${folder}/orchid_cli_no_such_file.txt" with
+| Ok _ -> print "unexpected"
+| Error why -> (Process.eprint why; Process.exit 4);;
+print "never";;
