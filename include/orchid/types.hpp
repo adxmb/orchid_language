@@ -175,7 +175,14 @@ class Unifier {
   // Replaces every bound variable by what it stands for.
   TyPtr resolve(const TyPtr& t) const;
 
-  // Turns the unbound variables of `t` into quantified variables.
+  // Turns ALL the unbound variables of `t` into quantified variables.
+  // This is not yet the full Hindley-Milner rule. It is correct for a closed top-level type,
+  // such as a signature. The type checker's `let` needs two more rules:
+  // - Do not quantify a variable that the surrounding environment still uses.
+  // - The value restriction: generalise only when the bound expression is a value
+  //   (`fun`, a constant, a constructor applied to values). `ref []` has the type
+  //   `'a list ref`, and quantifying `'a` would make the cell unsafe.
+  // A later change will add an environment (and the value test) to this function.
   Scheme generalise(const TyPtr& t) const;
   // Replaces the quantified variables by fresh ones.
   TyPtr instantiate(const Scheme& s);

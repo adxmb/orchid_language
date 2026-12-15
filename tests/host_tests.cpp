@@ -516,6 +516,60 @@ TEST(a_refused_define_registers_nothing) {
   CHECK(o.error.find("unknown") != std::string::npos);  // the name does not exist
 }
 
+// ---------- Modules ----------
+
+TEST(define_adds_several_functions_to_one_module) {
+  Interpreter interp;
+  CHECK(define(interp, "Geo", "twice", "int -> int", [](int x) { return 2 * x; }));
+  CHECK(define(interp, "Geo", "half", "float -> float", [](double x) { return x / 2; }));
+  CHECK_EQ(run(interp, "Geo.twice 4;;").value, "8");
+  CHECK_EQ(run(interp, "Geo.half 3.0;;").value, "1.5");
+  // `import` only checks that the module exists. A host module counts.
+  CHECK_EQ(run(interp, "import Geo;; Geo.twice 4;;").value, "8");
+  CHECK(!run(interp, "import Nothing;;").error.empty());
+}
+
+TEST(the_same_function_name_can_be_in_two_modules_and_at_the_top) {
+  Interpreter interp;
+  CHECK(define(interp, "A", "size", "int -> int", [](int x) { return x + 1; }));
+  CHECK(define(interp, "B", "size", "int -> int", [](int x) { return x + 2; }));
+  CHECK(define(interp, "size", "int -> int", [](int x) { return x + 3; }));
+  CHECK_EQ(run(interp, "A.size 0;;").value, "1");
+  CHECK_EQ(run(interp, "B.size 0;;").value, "2");
+  CHECK_EQ(run(interp, "size 0;;").value, "3");
+}
+
+TEST(define_can_add_a_function_to_a_built_in_module) {
+  Interpreter interp;
+  std::string error;
+  CHECK(define(
+      interp, "List", "second", "dyn list -> dyn option",
+      [](const std::vector<Value>& xs) {
+        return xs.size() > 1 ? std::optional<Value>(xs[1]) : std::nullopt;
+      },
+      &error));
+  CHECK_EQ(error, "");
+  CHECK_EQ(run(interp, "List.second [1, 2, 3];;").value, "Some 2");
+  CHECK_EQ(run(interp, "List.length [1, 2];;").value, "2");  // the built-in functions stay
+}
+
+TEST(overloads_can_be_added_to_a_module_and_a_module_name_must_be_valid) {
+  Interpreter interp;
+  std::string error;
+  Overloads f;
+  f.add("int -> string", [](int x) { return std::to_string(x); });
+  f.add("bool -> string", [](bool b) { return std::string(b ? "t" : "f"); });
+  CHECK(define(interp, "Fmt", "show", f, &error));
+  CHECK_EQ(run(interp, "Fmt.show 3;;").value, "\"3\"");
+  CHECK_EQ(run(interp, "Fmt.show false;;").value, "\"f\"");
+  CHECK(!define(interp, "fmt", "show2", f, &error));
+  CHECK(error.find("not a valid module name") != std::string::npos);
+  CHECK(!define(interp, "Fmt", "Show", f, &error));
+  CHECK(error.find("not a valid function name") != std::string::npos);
+  CHECK(!define(interp, "Fmt", "show", f, &error));
+  CHECK_EQ(error, "Fmt.show is already defined");
+}
+
 // ---------- Type variables in signatures ----------
 
 TEST(a_type_variable_needs_a_value_parameter) {
@@ -541,8 +595,107 @@ TEST(a_type_variable_needs_a_value_parameter) {
            "bad2: the result: the signature says 'a, which allows any type, but the C++ "
            "function returns int (only a Value result can be any type)");
 
-  CHECK(define(interp, "id", "'a -> 'a", [](Value v) { return v; }));
+  CHECK(define(interp, "id", "dyn -> dyn", [](Value v) { return v; }));
   CHECK_EQ(run(interp, "id \"x\";;").value, "\"x\"");
+}
+
+TEST(a_type_variable_may_not_promise_that_two_types_are_the_same) {
+  Interpreter interp;
+  std::string error;
+  // Nothing checks at run time that the two arguments have the same type, so the signature
+  // must not say it.
+  CHECK(!define(interp, "same", "'a -> 'a -> int", [](Value, Value) { return 0; }, &error));
+  CHECK_EQ(error,
+           "same: the signature ''a -> 'a -> int' uses one type variable in more than one "
+           "place. A host function cannot promise that these types are the same, because "
+           "nothing checks it. Use a different variable for each place, or use dyn");
+  CHECK(error.find("more than one place") != std::string::npos);
+
+  // The same for a result that is tied to a parameter, and for variables inside one type.
+  CHECK(!define(interp, "id", "'a -> 'a", [](Value v) { return v; }, &error));
+  CHECK(error.find("more than one place") != std::string::npos);
+  CHECK(!define(
+      interp, "second", "'a list -> 'a option",
+      [](const std::vector<Value>&) { return std::optional<Value>(); }, &error));
+  CHECK(error.find("more than one place") != std::string::npos);
+  CHECK(!define(
+      interp, "pair", "('a * 'a) -> int", [](const std::pair<Value, Value>&) { return 0; },
+      &error));
+  CHECK(error.find("more than one place") != std::string::npos);
+  CHECK(!define(interp, "Mod", "same", "'a -> 'a -> int", [](Value, Value) { return 0; }, &error));
+  CHECK(error.find("Mod.same: ") == 0);
+
+  // Overloads follow the same rule, and nothing is registered.
+  Overloads o;
+  o.add("'a -> 'a -> int", [](Value, Value) { return 0; });
+  CHECK(!define(interp, "o", o, &error));
+  CHECK(error.find("more than one place") != std::string::npos);
+  CHECK(run(interp, "o 1 2;;").error.find("unknown") != std::string::npos);
+
+  // Different variables, and dyn, say only "any type" for each place.
+  error.clear();
+  CHECK(define(interp, "two", "'a -> 'b -> int", [](Value, Value) { return 2; }, &error));
+  CHECK_EQ(error, "");
+  CHECK_EQ(run(interp, "two 1 \"x\";;").value, "2");
+  CHECK(define(interp, "same_dyn", "dyn -> dyn -> int", [](Value, Value) { return 3; }));
+  CHECK_EQ(run(interp, "same_dyn 1 \"x\";;").value, "3");
+  CHECK(define(interp, "second2", "dyn list -> dyn option", [](const std::vector<Value>& xs) {
+    return xs.size() > 1 ? std::optional<Value>(xs[1]) : std::nullopt;
+  }));
+  CHECK_EQ(run(interp, "second2 [1, 2];;").value, "Some 2");
+}
+
+// ---------- The result of a host function ----------
+
+TEST(an_integer_result_declared_float_becomes_a_float) {
+  Interpreter interp;
+  CHECK(define(interp, "f", "int -> float", [](int x) { return x * 2; }));
+  CHECK_EQ(run(interp, "f 2;;").value, "4.0");
+  CHECK_EQ(run(interp, "let g = f;; g 3;;").value, "6.0");
+  // A looser declaration keeps the C++ type: `number` is an int when C++ returns an int.
+  CHECK(define(interp, "n", "int -> number", [](int x) { return x; }));
+  CHECK_EQ(run(interp, "n 3;;").value, "3");
+  // A C++ double stays a float.
+  CHECK(define(interp, "d", "int -> float", [](int x) { return x + 0.5; }));
+  CHECK_EQ(run(interp, "d 1;;").value, "1.5");
+}
+
+TEST(an_overload_result_declared_float_becomes_a_float) {
+  Interpreter interp;
+  Overloads o;
+  o.add("int -> float", [](int x) { return x + 1; });
+  o.add("string -> float", [](const std::string& s) { return static_cast<int>(s.size()); });
+  CHECK(define(interp, "len", o));
+  CHECK_EQ(run(interp, "len 1;;").value, "2.0");
+  CHECK_EQ(run(interp, "len \"abc\";;").value, "3.0");
+}
+
+TEST(a_value_result_is_checked_against_the_declared_type) {
+  Interpreter interp;
+  CHECK(define(interp, "as_float", "int -> float",
+               [](int x) { return x > 0 ? Value::integer(x) : Value::real(0.5); }));
+  CHECK_EQ(run(interp, "as_float 3;;").value, "3.0");  // an int is widened
+  CHECK_EQ(run(interp, "as_float 0;;").value, "0.5");
+
+  CHECK(define(interp, "pick", "int -> int",
+               [](int x) { return x > 0 ? Value::integer(x) : Value::string("no"); }));
+  CHECK_EQ(run(interp, "pick 3;;").value, "3");
+  CHECK_EQ(run(interp, "pick 0;;").error,
+           "pick: the host function returned a bad result: expected int, but got string \"no\"");
+
+  // A float is not an int. Nested ints are not widened.
+  CHECK(define(interp, "wrong", "unit -> int", [] { return Value::real(1.5); }));
+  CHECK(run(interp, "wrong ();;").error.find("expected int, but got float 1.5") !=
+        std::string::npos);
+  CHECK(define(interp, "floats", "unit -> float list",
+               [] { return Value::list({Value::integer(1)}); }));
+  CHECK(run(interp, "floats ();;").error.find("returned a bad result: expected float list") !=
+        std::string::npos);
+
+  // An open declaration allows any value.
+  CHECK(define(interp, "any", "int -> dyn",
+               [](int x) { return x > 0 ? Value::integer(x) : Value::string("s"); }));
+  CHECK_EQ(run(interp, "any 0;;").value, "\"s\"");
 }
 
 // ---------- Overloads ----------
@@ -651,19 +804,80 @@ TEST(the_chosen_overload_still_checks_its_c_types) {
            "f: argument 1: expected int, but got int 300, which does not fit in uint8 (0 to 255)");
 }
 
-TEST(an_ambiguous_widened_call_is_an_error) {
+TEST(overloads_refuse_pairs_that_only_widening_can_tell_apart) {
   Interpreter interp;
-  Overloads f;
-  f.add("int -> float -> string", [](int, double) { return std::string("if"); });
-  f.add("float -> int -> string", [](double, int) { return std::string("fi"); });
   std::string error;
-  CHECK(define(interp, "f", f, &error));  // the signatures are different enough
+
+  Overloads a;  // f 1 2 fits both, and neither is exact
+  a.add("int -> float -> string", [](int, double) { return std::string("if"); });
+  a.add("float -> int -> string", [](double, int) { return std::string("fi"); });
+  CHECK(!define(interp, "f", a, &error));
+  CHECK_EQ(error,
+           "f: the overloads 'int -> float -> string' and 'float -> int -> string' are "
+           "ambiguous: a call can fit both only by widening an int to a float, so neither would "
+           "be an exact match");
+  CHECK(run(interp, "f 1 2;;").error.find("unknown") != std::string::npos);  // nothing registered
+
+  Overloads b;  // f 1 2 widens the second parameter of the first, and both of the second
+  b.add("int -> float -> string", [](int, double) { return std::string(); });
+  b.add("float -> float -> string", [](double, double) { return std::string(); });
+  CHECK(!define(interp, "g", b, &error));
+  CHECK(error.find("are ambiguous") != std::string::npos);
+
+  Overloads c;  // the same, inside tuples
+  c.add("(int * float) -> string", [](const std::pair<int, double>&) { return std::string(); });
+  c.add("(float * int) -> string", [](const std::pair<double, int>&) { return std::string(); });
+  CHECK(!define(interp, "h", c, &error));
+  CHECK(error.find("are ambiguous") != std::string::npos);
+
+  Overloads d;  // number takes ints exactly, but float must widen them
+  d.add("number -> float -> string", [](double, double) { return std::string(); });
+  d.add("float -> int -> string", [](double, int) { return std::string(); });
+  CHECK(!define(interp, "i", d, &error));
+  CHECK(error.find("are ambiguous") != std::string::npos);
+
+  Overloads e;  // a Value parameter takes anything exactly
+  e.add("'a -> float -> string", [](Value, double) { return std::string(); });
+  e.add("float -> int -> string", [](double, int) { return std::string(); });
+  CHECK(!define(interp, "j", e, &error));
+  CHECK(error.find("are ambiguous") != std::string::npos);
+
+  Overloads l;  // lists of different numbers, in different places
+  l.add("int list -> float -> string",
+        [](const std::vector<int>&, double) { return std::string(); });
+  l.add("float list -> int -> string",
+        [](const std::vector<double>&, int) { return std::string(); });
+  CHECK(!define(interp, "k", l, &error));
+  CHECK(error.find("are ambiguous") != std::string::npos);
+}
+
+TEST(overloads_accept_pairs_where_an_exact_match_always_exists) {
+  Interpreter interp;
+  std::string error;
+
+  Overloads a;
+  a.add("int -> int -> string", [](int, int) { return std::string("ii"); });
+  a.add("float -> float -> string", [](double, double) { return std::string("ff"); });
+  CHECK(define(interp, "f", a, &error));
   CHECK_EQ(error, "");
-  CHECK_EQ(run(interp, "f 1 2.5;;").value, "\"if\"");
-  CHECK_EQ(run(interp, "f 1.5 2;;").value, "\"fi\"");
-  CHECK_EQ(run(interp, "f 1 2;;").error,
-           "f: the call is ambiguous. These overloads all accept the arguments: int -> float -> "
-           "string, float -> int -> string");
+  CHECK_EQ(run(interp, "f 1 2;;").value, "\"ii\"");      // exact
+  CHECK_EQ(run(interp, "f 1.5 2.5;;").value, "\"ff\"");  // exact
+  CHECK_EQ(run(interp, "f 1 2.5;;").value, "\"ff\"");    // only the second accepts it
+  CHECK_EQ(run(interp, "f 1.5 2;;").value, "\"ff\"");
+
+  Overloads b;
+  b.add("int -> string -> string", [](int, const std::string&) { return std::string("is"); });
+  b.add("float -> string -> string", [](double, const std::string&) { return std::string("fs"); });
+  CHECK(define(interp, "g", b, &error));
+  CHECK_EQ(run(interp, "g 1 \"a\";;").value, "\"is\"");
+  CHECK_EQ(run(interp, "g 1.0 \"a\";;").value, "\"fs\"");
+
+  Overloads c;  // an int is exact for the first, and a float is exact for the second
+  c.add("int -> string", [](int) { return std::string("i"); });
+  c.add("float -> string", [](double) { return std::string("f"); });
+  CHECK(define(interp, "h", c, &error));
+  CHECK_EQ(run(interp, "h 2;;").value, "\"i\"");
+  CHECK_EQ(run(interp, "h 2.0;;").value, "\"f\"");
 }
 
 TEST(one_overload_works_like_a_plain_define) {

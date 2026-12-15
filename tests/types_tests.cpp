@@ -467,6 +467,22 @@ TEST(generalise_leaves_bound_variables_alone) {
   CHECK_EQ(to_string(s), "int -> 'a");
 }
 
+// `generalise` is not the final Hindley-Milner rule. It quantifies EVERY unbound variable of the
+// type. That is right for a closed, top-level signature only. A type checker for `let` must
+// leave out the variables that the surrounding environment still uses, and must not generalise
+// an expression that is not a value (`ref []` is `'a list ref`, and a quantified `'a` would let
+// a script put an int and then a string in it). When the checker adds both rules, this test
+// changes with them.
+TEST(generalise_quantifies_every_unbound_variable_for_now) {
+  Unifier u;
+  TyPtr a = u.fresh();  // imagine that an outer `let` still uses `a`
+  TyPtr b = u.fresh();
+  Scheme s = u.generalise(Ty::fun(a, b));
+  CHECK_EQ(s.vars.size(), size_t{2});
+  TyPtr cell = Ty::con("ref", {Ty::list(u.fresh())});  // the type of `ref []`
+  CHECK_EQ(u.generalise(cell).vars.size(), size_t{1});
+}
+
 TEST(instantiate_a_constructor_scheme) {
   TypeEnv env;
   Unifier u;

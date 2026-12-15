@@ -632,14 +632,17 @@ bool define(Interpreter& interp, std::string_view module, std::string_view name,
 //   `int` and `string` differ. `int` and `float` differ. `number` and `int` do not (3 is both).
 //   `int list` and `string list` do not (`[]` is both), and neither do two `option` types.
 //   Registration fails with an error that names both signatures.
+// - Widening must not decide between two overloads. `int -> float -> _` and `float -> int -> _`
+//   are refused, because the call `f 1 2` fits both only by widening an int to a float, and
+//   neither is an exact match. `int -> _` and `float -> _` are fine: `f 1` is exact for the
+//   first. The test is careful, so it can refuse a set that would work in practice.
 // - Each overload is checked against its C++ types, like a single `define`.
 //
 // The interpreter chooses at each call, from the values of the arguments:
 // 1. The overloads whose parameter types accept the values exactly (an int is not a float).
 // 2. If there is none, the overloads that accept them with an int widened to a float.
-// 3. Exactly one overload must remain. Otherwise the call is an error that lists the choices.
-//
-// The overloads belong to the `define` call. They cannot be extended afterwards.
+// 3. Exactly one overload must remain. If none accepts the call, the call is an error that
+//    lists the choices. (Registration makes sure that two never remain.)
 class Overloads {
  public:
   struct Entry {
