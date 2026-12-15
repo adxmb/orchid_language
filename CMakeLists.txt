@@ -58,6 +58,13 @@ target_include_directories(orchid_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 target_compile_features(orchid_lib PUBLIC cxx_std_17)
 target_link_libraries(orchid_lib PRIVATE orchid_options)
 
+# The system library. Its modules reach the operating system (Env now; Process and File later).
+# It is separate from the core library, so a host chooses whether to link it, and which
+# modules to add. Host programs link to orchid::sys.
+add_library(orchid_sys src/sys.cpp)
+add_library(orchid::sys ALIAS orchid_sys)
+set_target_properties(orchid_sys PROPERTIES OUTPUT_NAME orchid_sys COMPILE_PDB_NAME orchid_sys)
+target_link_libraries(orchid_sys PUBLIC orchid::orchid PRIVATE orchid_options)
 if(ORCHID_BUILD_TOOLS)
   add_executable(lexdump tools/lexdump.cpp)
   target_link_libraries(lexdump PRIVATE orchid::orchid orchid_options)
@@ -66,7 +73,7 @@ if(ORCHID_BUILD_TOOLS)
   add_executable(orchidcheck tools/orchidcheck.cpp)
   target_link_libraries(orchidcheck PRIVATE orchid::orchid orchid_options)
   add_executable(orchid tools/orchid.cpp)
-  target_link_libraries(orchid PRIVATE orchid::orchid orchid_options)
+  target_link_libraries(orchid PRIVATE orchid::orchid orchid::sys orchid_options)
   if(MSVC)
     target_link_options(orchid PRIVATE /STACK:67108864)  # 64 MB, see tools/orchid.cpp
   endif()
@@ -97,6 +104,9 @@ if(ORCHID_BUILD_TESTS)
   add_executable(host_tests tests/host_tests.cpp)
   target_link_libraries(host_tests PRIVATE orchid::orchid orchid_options)
   add_test(NAME host_tests COMMAND host_tests)
+  add_executable(sys_tests tests/sys_tests.cpp)
+  target_link_libraries(sys_tests PRIVATE orchid::sys orchid_options)
+  add_test(NAME sys_tests COMMAND sys_tests)
   add_executable(interpreter_tests tests/interpreter_tests.cpp)
   target_link_libraries(interpreter_tests PRIVATE orchid::orchid orchid_options)
   if(MSVC)
@@ -107,6 +117,57 @@ if(ORCHID_BUILD_TESTS)
   add_test(NAME example_runs COMMAND orchid ${CMAKE_CURRENT_SOURCE_DIR}/examples/people.orch)
   set_tests_properties(example_runs PROPERTIES
     PASS_REGULAR_EXPRESSION "adult: Cy.*Total area: 9.0.*\\[20, 40\\].*Sum: 499500")
+  # Tests of the `orchid` program: arguments, output, and exit codes. See tests/cli_test.cmake.
+  # orchid_cli_test(NAME SCRIPT file [ARGS a b ...] [EXIT n] [OUT regex] [ERR regex]
+  #                 [NOT_OUT regex] [NOT_ERR regex] [INPUT file] [ENV NAME=value ...])
+  function(orchid_cli_test name)
+    cmake_parse_arguments(T "" "SCRIPT;EXIT;OUT;ERR;NOT_OUT;NOT_ERR;INPUT" "ARGS;ENV" ${ARGN})
+    set(defs "-DORCHID=$<TARGET_FILE:orchid>")
+    if(T_SCRIPT)
+      list(APPEND defs "-DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/${T_SCRIPT}")
+    endif()
+    set(i 0)
+    foreach(a IN LISTS T_ARGS)
+      list(APPEND defs "-DARG${i}=${a}")
+      math(EXPR i "${i} + 1")
+    endforeach()
+    foreach(var EXIT OUT ERR NOT_OUT NOT_ERR)
+      if(DEFINED T_${var})
+        if(var STREQUAL "EXIT")
+          list(APPEND defs "-DEXPECT_EXIT=${T_${var}}")
+        elseif(var STREQUAL "OUT" OR var STREQUAL "ERR")
+          list(APPEND defs "-DEXPECT_${var}=${T_${var}}")
+        else()
+          list(APPEND defs "-D${var}=${T_${var}}")
+        endif()
+      endif()
+    endforeach()
+    if(T_INPUT)
+      list(APPEND defs "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${T_INPUT}")
+    endif()
+    add_test(NAME ${name}
+      COMMAND ${CMAKE_COMMAND} ${defs} -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_test.cmake)
+    if(T_ENV)
+      set_tests_properties(${name} PROPERTIES ENVIRONMENT "${T_ENV}")
+    endif()
+  endfunction()
+
+  orchid_cli_test(cli_runs_a_file SCRIPT tests/cli/hello.orch OUT "hello")
+  orchid_cli_test(cli_passes_arguments SCRIPT tests/cli/args.orch ARGS one "two words" three
+    OUT "count: 3.*one.*two words.*three")
+  orchid_cli_test(cli_has_no_arguments_by_default SCRIPT tests/cli/args.orch OUT "count: 0")
+  orchid_cli_test(cli_reads_a_program_from_stdin_with_a_dash INPUT tests/cli/args.orch
+    ARGS - x y OUT "count: 2.*x.*y")
+  orchid_cli_test(cli_reads_environment_variables SCRIPT tests/cli/env_get.orch
+    OUT "var: from the test" ENV "ORCHID_CLI_TEST_VAR=from the test")
+  orchid_cli_test(cli_reports_a_runtime_error_with_exit_code_1 SCRIPT tests/cli/runtime_error.orch
+    EXIT 1 OUT "before" NOT_OUT "after" ERR "division by zero")
+  orchid_cli_test(cli_reports_a_syntax_error_with_exit_code_1 SCRIPT tests/cli/syntax_error.orch
+    EXIT 1 ERR "error")
+  orchid_cli_test(cli_cannot_open_a_missing_file SCRIPT tests/cli/does_not_exist.orch
+    EXIT 2 ERR "cannot open")
+  orchid_cli_test(cli_refuses_an_unknown_option ARGS --nonsense EXIT 2 ERR "unknown option.*usage")
+  orchid_cli_test(cli_prints_help ARGS --help OUT "usage: orchid")
   # The check tool must accept the example program.
   add_test(NAME example_checks COMMAND orchidcheck ${CMAKE_CURRENT_SOURCE_DIR}/examples/geometry.orch)
 endif()
