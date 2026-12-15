@@ -168,6 +168,24 @@ if(ORCHID_BUILD_TESTS)
     EXIT 2 ERR "cannot open")
   orchid_cli_test(cli_refuses_an_unknown_option ARGS --nonsense EXIT 2 ERR "unknown option.*usage")
   orchid_cli_test(cli_prints_help ARGS --help OUT "usage: orchid")
+  # Process: exit codes and standard streams.
+  orchid_cli_test(cli_process_exit_gives_its_code SCRIPT tests/cli/exit3.orch
+    EXIT 3 OUT "start" NOT_OUT "never")
+  orchid_cli_test(cli_process_exit_0_stops_the_script SCRIPT tests/cli/exit0.orch
+    EXIT 0 OUT "stopping early" NOT_OUT "never")
+  orchid_cli_test(cli_process_exit_works_in_a_callback SCRIPT tests/cli/exit_in_function.orch
+    EXIT 42 OUT "1.*2" NOT_OUT "3|never")
+  orchid_cli_test(cli_process_exit_refuses_a_bad_code SCRIPT tests/cli/exit_bad_code.orch
+    EXIT 1 ERR "exit code must be from 0 to 255")
+  orchid_cli_test(cli_process_read_line_reads_standard_input SCRIPT tests/cli/echo_lines.orch
+    INPUT tests/cli/input.txt OUT "got: alpha.*got: beta.*got: gamma.*lines: 3")
+  orchid_cli_test(cli_process_read_line_sees_the_end_of_input SCRIPT tests/cli/echo_lines.orch
+    INPUT tests/cli/empty.txt OUT "lines: 0")
+  orchid_cli_test(cli_process_read_all_reads_standard_input SCRIPT tests/cli/read_all.orch
+    INPUT tests/cli/input.txt OUT "length: 17")
+  orchid_cli_test(cli_process_eprint_uses_standard_error SCRIPT tests/cli/eprint.orch
+    ERR "goes to standard error" NOT_ERR "standard output" OUT "goes to standard output"
+    NOT_OUT "standard error")
   # The check tool must accept the example program.
   add_test(NAME example_checks COMMAND orchidcheck ${CMAKE_CURRENT_SOURCE_DIR}/examples/geometry.orch)
 endif()

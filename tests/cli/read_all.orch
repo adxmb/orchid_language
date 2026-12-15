@@ -1,0 +1,2 @@
+let text = Process.read_all ();;
+print "length: ${String.length text}";;

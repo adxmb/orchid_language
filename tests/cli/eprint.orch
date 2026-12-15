@@ -1,0 +1,2 @@
+Process.eprint "this goes to standard error";;
+print "this goes to standard output";;

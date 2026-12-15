@@ -1,0 +1,5 @@
+// Prints each input line with a prefix, then the number of lines
+let loop n = match Process.read_line () with
+| Some line -> (print "got: ${line}"; loop (n + 1))
+| None -> n;;
+print "lines: ${loop 0}";;

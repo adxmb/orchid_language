@@ -6,8 +6,9 @@
 //
 // The arguments after the program are what `Env.args ()` returns.
 //
-// The exit code is 0 when the program ends normally, 1 when the program has a syntax, name,
-// or runtime error, and 2 when the command line is wrong or the file cannot be read.
+// The exit code is 0 when the program ends normally, and the code that the program gives to
+// `Process.exit` when it stops that way. It is 1 when the program has a syntax, name, or
+// runtime error, and 2 when the command line is wrong or the file cannot be read.
 
 #include <fstream>
 #include <iostream>
@@ -58,7 +59,8 @@ int main(int argc, char** argv) {
 
   orchid::Interpreter interpreter;
   std::string setup_error;
-  if (!orchid::add_env_module(interpreter, script_args, &setup_error)) {
+  if (!orchid::add_env_module(interpreter, script_args, &setup_error) ||
+      !orchid::add_process_module(interpreter, {}, &setup_error)) {
     std::cerr << "orchid: " << setup_error << '\n';
     return 2;
   }
@@ -75,5 +77,6 @@ int main(int argc, char** argv) {
   for (const orchid::Diagnostic& d : result.diagnostics)
     orchid::print_diagnostic(std::cerr, filename, source, d);
   if (result.error) orchid::print_runtime_error(std::cerr, filename, source, *result.error);
+  if (result.exit_code) return *result.exit_code;
   return result.ok() ? 0 : 1;
 }

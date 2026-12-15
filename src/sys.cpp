@@ -1,6 +1,9 @@
 #include "orchid/sys.hpp"
 
+#include <cstdint>
 #include <cstdlib>
+#include <iostream>
+#include <iterator>
 #include <optional>
 
 #include "orchid/host.hpp"
@@ -58,6 +61,50 @@ bool add_env_module(Interpreter& interp, std::vector<std::string> args, std::str
   ok = ok && define(
                  interp, "Env", "get", "string -> string option",
                  [](const std::string& name) { return get_env(name); }, error);
+  return ok;
+}
+
+bool add_process_module(Interpreter& interp, const ProcessStreams& streams, std::string* error) {
+  if (!names_free(interp, "Process", {"exit", "read_line", "read_all", "eprint"}, error))
+    return false;
+  std::istream* in = streams.in != nullptr ? streams.in : &std::cin;
+  std::ostream* err = streams.err != nullptr ? streams.err : &std::cerr;
+
+  bool ok = define(
+      interp, "Process", "exit", "int -> 'a",
+      [](Interpreter& interpreter, int64_t code) {
+        if (code < 0 || code > 255) {
+          interpreter.fail("Process.exit: the exit code must be from 0 to 255, but got " +
+                           std::to_string(code));
+        } else {
+          interpreter.request_exit(static_cast<int>(code));
+        }
+        return Value();  // the script stops, so nobody uses this value
+      },
+      error);
+  ok = ok && define(
+                 interp, "Process", "read_line", "unit -> string option",
+                 [in]() -> std::optional<std::string> {
+                   std::string line;
+                   if (!std::getline(*in, line)) return std::nullopt;
+                   if (!line.empty() && line.back() == '\r') line.pop_back();
+                   return line;
+                 },
+                 error);
+  ok = ok && define(
+                 interp, "Process", "read_all", "unit -> string",
+                 [in]() {
+                   return std::string(std::istreambuf_iterator<char>(*in),
+                                      std::istreambuf_iterator<char>());
+                 },
+                 error);
+  ok = ok && define(
+                 interp, "Process", "eprint", "string -> unit",
+                 [err](const std::string& text) {
+                   *err << text << '\n';
+                   err->flush();
+                 },
+                 error);
   return ok;
 }
 

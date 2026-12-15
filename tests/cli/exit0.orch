@@ -1,0 +1,3 @@
+print "stopping early";;
+Process.exit 0;;
+print "never";;

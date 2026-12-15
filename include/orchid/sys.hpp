@@ -18,6 +18,7 @@
 // error messages as for any other host function.
 #pragma once
 
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -36,4 +37,30 @@ namespace orchid {
 bool add_env_module(Interpreter& interp, std::vector<std::string> args,
                     std::string* error = nullptr);
 
+// The streams that the module `Process` uses. A null pointer means the standard stream
+// (standard input, or standard error). A host can give other streams, for example to test a
+// script. The streams must live as long as the Interpreter. The standard output is not here:
+// `print` writes there already, and a host chooses where with `Interpreter::set_output`.
+struct ProcessStreams {
+  std::istream* in = nullptr;   // for read_line and read_all
+  std::ostream* err = nullptr;  // for eprint
+};
+
+// Adds the module `Process`:
+//
+//   Process.exit      : int -> 'a             stop the script now, with this exit code
+//   Process.read_line : unit -> string option the next line of the input, or None at the end
+//   Process.read_all  : unit -> string        all the rest of the input
+//   Process.eprint    : string -> unit        a line to the error stream
+//
+// `Process.exit` calls `Interpreter::request_exit`. The script stops cleanly: C++ cleanup
+// runs, and the host program goes on. The exit code must be from 0 to 255 (a code outside
+// this range is a script error), because that is the range that every platform keeps.
+// `RunResult::exit_code` has the code.
+//
+// `read_line` takes the line without its end of line (`\n` or `\r\n`). The last line can
+// lack the end of line. It gives None when no more input is left. `read_all` gives the rest
+// of the input as it is. `eprint` writes the text and a new line, and flushes the stream.
+bool add_process_module(Interpreter& interp, const ProcessStreams& streams = {},
+                        std::string* error = nullptr);
 }  // namespace orchid
