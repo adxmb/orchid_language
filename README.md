@@ -2,7 +2,7 @@
 
 **A gradually typed, ML-style programming language with strong C++ integration.**
 
-Orchid works as a standalone language, and it also embeds in C++ programs. Both uses share one implementation. It has pattern matching, first-class functions and optional type annotations. Type inference and a typed C++ host API are planned.
+Orchid works as a standalone language, and it also embeds in C++ programs. Both uses share one implementation. It has pattern matching, first-class functions and optional type annotations. A typed C++ host API is implemented (see [Embedding in C++](#embedding-in-c)). Type inference is planned.
 
 > Status: early development. This README separates what exists today from what is planned. See [Status](#status).
 
@@ -32,13 +32,16 @@ print "Total area: ${total [Circle 1.0, Rect (2.0, 3.0)]}";;
 | `orchid` program runner                                           | Implemented                      |
 | C++ host functions without types (`define_function`, `call`)      | Implemented                      |
 | Standard library                                                  | Small: `print`, `List`, `String` |
-| Typed host API (types from C++ signatures)                        | Planned, next                    |
+| Types for the host: `Ty`, signatures, unifier (internal)          | Implemented                      |
+| Typed host API (`define`, `Overloads`, `Convert<T>`)              | Implemented                      |
 | Type checker: annotations first, then inference                   | Planned                          |
 | Blame for typed/untyped boundaries                                | Planned                          |
 | Standalone programs: file I/O, arguments, modules, larger library | Planned                          |
 | Bytecode VM, hot reload                                           | Planned                          |
 
 Type annotations are parsed and their names are checked, but the interpreter does not check types yet.
+
+The internal type tools (`Ty`, `Unifier`, `compatible`) are not used to check scripts yet. `Unifier::generalise` is also not final: it quantifies every free variable, and the type checker will add the environment rule and the value restriction.
 
 ## Goals
 
@@ -48,7 +51,7 @@ These describe the direction. The Status table shows what exists today.
 2. **Strong C++ integration.** A small API for registering C++ functions, converting values and calling Orchid code. Embedding is a major feature, not a requirement. The standalone and embedded uses share the same language implementation.
 3. **ML-style syntax and functional features.** Pattern matching, first-class functions, immutable data by default, and explicit mutable state.
 4. **Types that grow with the code.** Type inference, optional annotations and gradual typing. Programs work without annotations. Add types wherever they are useful.
-5. **A typed host API.** The types of registered C++ functions are derived from their C++ signatures. Incorrect calls to the host fail when the script is loaded, not at run time.
+5. **A typed host API.** A host function has an Orchid type, written as text. Orchid checks it against the C++ types when the function is registered, and checks the values of each call at run time. Once the type checker exists (planned), a wrong call in a script will fail when the script is loaded.
 6. **Errors that identify the correct code.** When untyped code passes an incorrect value to typed code, the error points to the script line that caused it.
 7. **A practical standard library**, built up over time.
 8. **Safe by default when embedded.** A script can only perform the I/O that the host makes available to it. The `orchid` program adds file and process access for standalone programs.
@@ -134,6 +137,9 @@ echo 'print (List.sum [1, 2, 3]);;' | ./build/orchid
 | `tests/`                         | Lexer, parser and resolver tests (small built-in test harness)               |
 | `include/orchid/value.hpp`       | `Value`: the run-time values, and how to print and compare them              |
 | `include/orchid/interpreter.hpp` | `Interpreter`: run a program, define host functions, call script functions   |
+| `include/orchid/types.hpp`       | Semantic types (`Ty`), unifier, `compatible()`, signature parser             |
+| `include/orchid/signatures.hpp`  | Type signatures of the built-in functions                                    |
+| `include/orchid/host.hpp`        | Typed host API: `define`, `Overloads`, `Convert<T>`                          |
 | `tools/orchid.cpp`               | Program runner                                                               |
 | `examples/people.orch`           | Example program that the interpreter runs                                    |
 | `include/orchid/diagnostics.hpp` | `Diagnostic`, `Severity` and the error printer                               |
@@ -202,3 +208,79 @@ The resolver does not modify the tree. It performs checks and reports errors wit
 - **Reference cycles leak.** Values are counted by reference, so a cycle made with `ref` (a ref that holds a function that holds the ref) is never freed. Break the cycle by hand, or keep such values for the life of the program. A later stage may add a cycle collector.
 - **Values must not live longer than their interpreter.** A `Value` that the host keeps after the `Interpreter` is destroyed may point to freed program text.
 - **Standard library.** Built-in names are `print`, `ref`, `force`, `ignore`, `fst`, `snd`, `failwith`, and the modules `List` (`map filter iter fold sum range length rev head tail append`) and `String` (`length upper lower split join contains trim`). The resolver's list of names and the interpreter's list must be equal. A test checks this.
+
+## Embedding in C++
+
+Include `orchid/host.hpp`. It adds C++ functions to an `Interpreter`. You write the Orchid type of the function as text. Orchid checks it against the C++ types when you register the function.
+
+```cpp
+#include "orchid/host.hpp"
+
+orchid::Interpreter interp;
+std::string error;
+
+// A global function: scale : float -> float -> float
+orchid::define(interp, "scale", "float -> float -> float",
+               [](double k, double x) { return k * x; }, &error);
+
+// A function in a module: Geo.area. The module is made when it does not exist.
+orchid::define(interp, "Geo", "area", "int * int -> int",
+               [](const std::pair<int, int>& wh) { return wh.first * wh.second; }, &error);
+
+// A function that needs the interpreter takes `Interpreter&` first. It is not in the signature.
+orchid::define(interp, "say", "string -> unit",
+               [](orchid::Interpreter& in, const std::string& s) { in.write(s + "\n"); }, &error);
+```
+
+You can also add a function to a module that already exists, such as `List`, if the name is free.
+
+`define` returns `false` and sets `error` when something is wrong. Nothing is registered then. Registrations belong to one `Interpreter`. There is no global state.
+
+**Types.** These C++ types convert to and from Orchid values:
+
+| C++ type                                       | Orchid type                    |
+| ---------------------------------------------- | ------------------------------ |
+| `bool`                                         | `bool`                         |
+| `int8_t` to `int64_t`, `uint8_t` to `uint64_t` | `int` (range-checked)          |
+| `double`, `float`                              | `float` (an `int` is accepted) |
+| `std::string`                                  | `string`                       |
+| `std::vector<T>`                               | `T list`                       |
+| `std::optional<T>`                             | `T option`                     |
+| `std::pair<A, B>`, `std::tuple<...>`           | `A * B * ...`                  |
+| `orchid::Value`                                | any type (`dyn` or `'a`)       |
+
+Not supported yet: `std::string_view`, records and structs (a later stage), and function arguments.
+
+**Rules for signatures.**
+
+- The signature may be looser than the C++ types. `number -> float` with a C++ `double` is allowed. The conversion decides.
+- It may not be stricter or different. `string -> int` with a C++ `int` parameter is an error.
+- A type variable (`'a`) needs a C++ `Value` at that place. `'a -> int` with a C++ `int` parameter is an error, because the function would fail for other types.
+- A type variable may occur only once in a signature. `'a -> 'a -> int` is an error, because nothing checks that both arguments have the same type. Use different variables (`'a -> 'b -> int`) or `dyn`.
+- A C++ result that is an integer, for a declared `float`, becomes a float. A C++ `Value` result is checked against the declared type (unless that is `dyn` or a variable). A wrong result is a script error.
+- A function with no parameters has the signature `unit -> R`. A script calls it as `f ()`.
+- A function name starts with a lower-case letter or `_`. A module name starts with a capital. A name that is already defined is refused.
+
+**Errors at run time.** A wrong value is a script error. It names the function, the parameter and the value. It carries the script line and the stack trace:
+
+```
+scale: argument 1: expected float, but got string "a"
+f: argument 1: expected int, but got int 300, which does not fit in uint8 (0 to 255)
+```
+
+If the C++ function throws, the script gets an error with the function name and the message.
+
+**Overloads.** One name can have several C++ functions with different signatures:
+
+```cpp
+orchid::Overloads show;
+show.add("int -> string", [](int x) { return std::to_string(x); });
+show.add("string -> string", [](const std::string& s) { return "\"" + s + "\""; });
+orchid::define(interp, "show", show, &error);   // or define(interp, "Mod", "show", show, &error)
+```
+
+- All overloads have the same number of parameters.
+- Two overloads must be distinguishable. `int` and `string` are. `number` and `int` are not (3 is both). Two `list` types, or two `option` types, are not (`[]` and `None` fit both). Registration fails, and the error names both signatures.
+- Widening may not decide between two overloads. `int -> float -> string` and `float -> int -> string` are refused, because the call `f 1 2` fits both only by widening an `int` to a `float`. `int -> string` and `float -> string` are accepted, because `f 1` is an exact match for the first. The check is careful, so it can refuse a set that would work in practice.
+- The interpreter picks the overload at each call from the argument values. An exact match wins. If there is none, it tries again with an `int` widened to a `float`. Registration makes sure that at most one overload fits. If none fits, the call is an error that lists the choices.
+- The overloads are fixed by the `define` call. You cannot add to them later.
