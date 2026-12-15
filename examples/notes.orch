@@ -14,7 +14,7 @@ let path = "${folder}/orchid_notes.txt";;
 
 let stop why = (Process.eprint "error: ${why}"; Process.exit 1);;
 let check result = match result with
-| OK _ -> ()
+| Ok _ -> ()
 | Error why -> stop why;;
 
 let title = match Env.get "ORCHID_NOTES_TITLE" with
@@ -26,7 +26,7 @@ check (File.append path "buy milk\n");;
 check (File.append path "write more tests\n");;
 
 match File.read path with
-| Ok text -> List.iter print (String.split (string.trim text) "\n")
+| Ok text -> List.iter print (String.split (String.trim text) "\n")
 | Error why -> stop why;;
 
 check (File.remove path);;
