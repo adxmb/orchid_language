@@ -1,0 +1,4 @@
+// The exit works from inside functions and from inside a built-in function's callback
+let check x = if x > 2 then Process.exit 42 else x;;
+List.iter (fn x -> print (check x)) [1, 2, 3, 4];;
+print "never";;

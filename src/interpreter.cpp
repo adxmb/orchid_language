@@ -128,6 +128,9 @@ struct Interpreter::Impl {
   int entries = 0;           // how many host calls are active (a built-in can call back)
   std::vector<StackFrame> frames;
   std::optional<RuntimeError> error;
+  // An exit request is an `error` (so that everything stops the same way), with an exit code.
+  // It is turned into `RunResult::exit_code` at the end of the run.
+  std::optional<int> exit_code;
   Span call_span;  // the call that is running now, for errors in built-in functions
 
   // ---- Errors ----
@@ -143,6 +146,12 @@ struct Interpreter::Impl {
     return Value();
   }
 
+  void request_exit(const Span& span, int code) {
+    if (error) return;  // the first stop counts
+    exit_code = code;
+    fail(span, "the script asked to exit with code " + std::to_string(code));
+  }
+
   // Marks the place where the host calls the interpreter. The stack budget counts from
   // the outermost entry.
   struct EntryScope {
@@ -153,6 +162,7 @@ struct Interpreter::Impl {
         // A new outermost call starts clean. An error from an earlier call is gone, unless
         // the host read it with `take_error()` first.
         m.error.reset();
+        m.exit_code.reset();
         m.frames.clear();
       }
     }
@@ -827,6 +837,7 @@ struct Interpreter::Impl {
   void execute(const Program& program, RunResult& result) {
     EntryScope entry(*this);
     error.reset();
+    exit_code.reset();
     frames.clear();
 
     // Types and top-level functions exist from the start, as the name checker assumes.
@@ -861,8 +872,13 @@ struct Interpreter::Impl {
       }
     }
     if (error) {
-      result.error = std::move(error);
+      if (exit_code) {
+        result.exit_code = exit_code;
+      } else {
+        result.error = std::move(error);
+      }
       error.reset();
+      exit_code.reset();
       result.value = Value();
     }
   }
@@ -944,10 +960,13 @@ Value Interpreter::force(const Value& value) {
 }
 
 void Interpreter::fail(std::string message) { impl_->fail(impl_->call_span, std::move(message)); }
+void Interpreter::request_exit(int code) { impl_->request_exit(impl_->call_span, code); }
+std::optional<int> Interpreter::exit_code() const { return impl_->exit_code; }
 bool Interpreter::failed() const { return impl_->error.has_value(); }
 std::optional<RuntimeError> Interpreter::take_error() {
   std::optional<RuntimeError> e = std::move(impl_->error);
   impl_->error.reset();
+  impl_->exit_code.reset();
   return e;
 }
 void Interpreter::write(std::string_view text) { impl_->out(text); }

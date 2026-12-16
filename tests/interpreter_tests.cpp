@@ -1,6 +1,7 @@
 // Interpreter tests. Each test runs a small program and checks the output, the value, or the error.
 
 #include <cmath>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -779,6 +780,224 @@ let big = lazy (List.sum (List.range 1 1000));;
 if result <> [] then print "Sum: ${force big}";;
 )ml";
   CHECK_EQ(out(program), "adult: Cy\nTotal area: 9.0\n[20, 40]\nSum: 499500\n");
+}
+
+// ---------- Requested exit ----------
+
+namespace {
+
+// A host function `quit n`. It asks the interpreter to stop with the exit code n.
+void add_quit(Interpreter& interp) {
+  interp.define_function("quit", 1, [](Interpreter& in, std::vector<Value>& a) {
+    in.request_exit(static_cast<int>(a[0].as_int()));
+    return Value();
+  });
+}
+
+// Runs a program in an interpreter that has `quit`. The output goes to `output`.
+RunResult run_with_quit(Interpreter& interp, const std::string& source, std::string& output) {
+  interp.set_output([&](std::string_view text) { output += text; });
+  return interp.run(source);
+}
+
+// Counts how many times it is destroyed, to see that C++ cleanup ran.
+struct Guard {
+  int& count;
+  explicit Guard(int& c) : count(c) {}
+  ~Guard() { ++count; }
+};
+
+}  // namespace
+
+TEST(a_requested_exit_stops_the_run_and_is_not_an_error) {
+  Interpreter interp;
+  add_quit(interp);
+  std::string output;
+  RunResult r = run_with_quit(interp, "print \"a\";; quit 3;; print \"b\";;", output);
+  CHECK_EQ(output, "a\n");
+  CHECK(r.exit_code.has_value());
+  CHECK_EQ(r.exit_code.value_or(-1), 3);
+  CHECK(!r.error.has_value());
+  CHECK(r.diagnostics.empty());
+  CHECK(r.ok());  // an exit is not an error
+  CHECK_EQ(show_value(r.value), "()");
+}
+
+TEST(exit_code_zero_is_still_a_requested_exit) {
+  Interpreter interp;
+  add_quit(interp);
+  std::string output;
+  RunResult r = run_with_quit(interp, "quit 0;; print \"never\";;", output);
+  CHECK(r.exit_code.has_value());
+  CHECK_EQ(r.exit_code.value_or(-1), 0);
+  CHECK_EQ(output, "");
+}
+
+TEST(a_normal_end_and_an_error_have_no_exit_code) {
+  Interpreter interp;
+  add_quit(interp);
+  std::string output;
+  RunResult ok = run_with_quit(interp, "1 + 1;;", output);
+  CHECK(!ok.exit_code.has_value());
+  CHECK(ok.ok());
+  RunResult bad = run_with_quit(interp, "1 / 0;;", output);
+  CHECK(!bad.exit_code.has_value());
+  CHECK(bad.error.has_value());
+  CHECK(!bad.ok());
+  RunResult names = run_with_quit(interp, "nothing_here;;", output);
+  CHECK(!names.exit_code.has_value());
+  CHECK(!names.diagnostics.empty());
+}
+
+TEST(a_requested_exit_stops_a_recursion) {
+  Interpreter interp;
+  add_quit(interp);
+  std::string output;
+  RunResult r = run_with_quit(interp,
+                              "let f n = if n == 0 then quit 9 else 1 + f (n - 1);;\n"
+                              "print \"start\";; f 40;; print \"never\";;",
+                              output);
+  CHECK_EQ(output, "start\n");
+  CHECK_EQ(r.exit_code.value_or(-1), 9);
+  CHECK(!r.error.has_value());
+  // The call stack was cleaned: a later error has a short, correct stack trace.
+  RunResult e = run_with_quit(interp, "let g x = 1 / x;; g 0;;", output);
+  CHECK(e.error.has_value());
+  CHECK_EQ(e.error ? e.error->trace.size() : size_t{99}, size_t{1});
+}
+
+TEST(a_requested_exit_stops_built_in_functions_that_call_back) {
+  Interpreter interp;
+  add_quit(interp);
+  std::string output;
+  RunResult r =
+      run_with_quit(interp,
+                    "List.iter (fn x -> (print x; if x == 2 then quit 5 else ())) [1, 2, 3, 4];;\n"
+                    "print \"never\";;",
+                    output);
+  CHECK_EQ(output, "1\n2\n");  // 3 and 4 were not printed
+  CHECK_EQ(r.exit_code.value_or(-1), 5);
+  output.clear();
+  RunResult m =
+      run_with_quit(interp, "List.map (fn x -> if x == 1 then quit 6 else x) [1, 2];;", output);
+  CHECK_EQ(m.exit_code.value_or(-1), 6);
+  RunResult f = run_with_quit(interp, "List.fold (fn a x -> quit 7) 0 [1, 2];;", output);
+  CHECK_EQ(f.exit_code.value_or(-1), 7);
+}
+
+TEST(a_requested_exit_stops_a_lazy_value) {
+  Interpreter interp;
+  add_quit(interp);
+  std::string output;
+  RunResult r = run_with_quit(
+      interp, "let l = lazy (quit 4);; print \"made\";; force l;; print \"never\";;", output);
+  CHECK_EQ(output, "made\n");
+  CHECK_EQ(r.exit_code.value_or(-1), 4);
+}
+
+TEST(the_first_stop_counts) {
+  Interpreter interp;
+  interp.define_function("fail_then_exit", 1, [](Interpreter& in, std::vector<Value>&) {
+    in.fail("first");
+    in.request_exit(2);  // does nothing: an error came first
+    return Value();
+  });
+  interp.define_function("exit_then_fail", 1, [](Interpreter& in, std::vector<Value>&) {
+    in.request_exit(3);
+    in.fail("second");  // does nothing: the exit came first
+    return Value();
+  });
+  interp.define_function("exit_twice", 1, [](Interpreter& in, std::vector<Value>&) {
+    in.request_exit(4);
+    in.request_exit(5);
+    return Value();
+  });
+  RunResult a = interp.run("fail_then_exit 1;;");
+  CHECK(a.error.has_value());
+  CHECK_EQ(a.error ? a.error->message : "", "first");
+  CHECK(!a.exit_code.has_value());
+  RunResult b = interp.run("exit_then_fail 1;;");
+  CHECK(!b.error.has_value());
+  CHECK_EQ(b.exit_code.value_or(-1), 3);
+  RunResult c = interp.run("exit_twice 1;;");
+  CHECK_EQ(c.exit_code.value_or(-1), 4);
+}
+
+TEST(the_interpreter_can_run_again_after_a_requested_exit) {
+  Interpreter interp;
+  add_quit(interp);
+  std::string output;
+  RunResult first = run_with_quit(interp, "let kept = 41;; quit 8;; let lost = 1;;", output);
+  CHECK_EQ(first.exit_code.value_or(-1), 8);
+  RunResult second = run_with_quit(interp, "kept + 1;;", output);
+  CHECK(!second.exit_code.has_value());  // the old request does not stay
+  CHECK(second.ok());
+  CHECK_EQ(show_value(second.value), "42");  // what ran before the exit is kept
+  RunResult third = run_with_quit(interp, "lost;;", output);
+  CHECK(!third.diagnostics.empty());  // what came after the exit never ran
+}
+
+TEST(c_plus_plus_cleanup_runs_when_the_exit_unwinds) {
+  Interpreter interp;
+  add_quit(interp);
+  int destroyed = 0;
+  // A host function that keeps a guard and calls back into the script.
+  interp.define_function("guarded", 1, [&destroyed](Interpreter& in, std::vector<Value>& a) {
+    Guard guard(destroyed);
+    Value result = in.call(a[0], {Value()});
+    return result;
+  });
+  std::string output;
+  RunResult r = run_with_quit(
+      interp, "guarded (fn _ -> guarded (fn _ -> (print \"inner\"; quit 6)));; print \"never\";;",
+      output);
+  CHECK_EQ(output, "inner\n");
+  CHECK_EQ(r.exit_code.value_or(-1), 6);
+  CHECK_EQ(destroyed, 2);  // both guards were destroyed
+  // The same without an exit: also two.
+  destroyed = 0;
+  RunResult n = run_with_quit(interp, "guarded (fn _ -> guarded (fn _ -> 1));;", output);
+  CHECK(!n.exit_code.has_value());
+  CHECK_EQ(destroyed, 2);
+}
+
+TEST(a_host_can_read_an_exit_from_call_and_take_error) {
+  Interpreter interp;
+  add_quit(interp);
+  std::string output;
+  RunResult r = run_with_quit(interp, "let stop = fn n -> quit n;;", output);
+  CHECK(r.ok());
+  std::optional<Value> stop = interp.global("stop");
+  CHECK(stop.has_value());
+  Value result = interp.call(*stop, {Value::integer(12)});
+  CHECK(interp.failed());
+  CHECK_EQ(interp.exit_code().value_or(-1), 12);
+  CHECK_EQ(show_value(result), "()");
+  std::optional<RuntimeError> e = interp.take_error();
+  CHECK(e.has_value());
+  CHECK_EQ(e ? e->message : "", "the script asked to exit with code 12");
+  CHECK(!interp.failed());
+  CHECK(!interp.exit_code().has_value());  // take_error cleared the request
+  // The next call starts clean.
+  Value again = interp.call(*stop, {Value::integer(13)});
+  CHECK_EQ(interp.exit_code().value_or(-1), 13);
+  (void)again;
+  (void)interp.take_error();
+}
+
+TEST(a_host_that_calls_through_without_reading_the_exit_keeps_it_for_the_run) {
+  // A host function calls back, sees `failed()`, and returns. The exit goes on to the end.
+  Interpreter interp;
+  add_quit(interp);
+  interp.define_function("relay", 1, [](Interpreter& in, std::vector<Value>& a) {
+    Value v = in.call(a[0], {Value()});
+    if (in.failed()) return Value();
+    return v;
+  });
+  std::string output;
+  RunResult r = run_with_quit(interp, "relay (fn _ -> quit 10);; print \"never\";;", output);
+  CHECK_EQ(r.exit_code.value_or(-1), 10);
+  CHECK_EQ(output, "");
 }
 
 int main() { return harness::run_all(); }

@@ -53,9 +53,15 @@ struct RunResult {
   std::vector<Diagnostic> diagnostics;
   // A runtime error that stopped the program.
   std::optional<RuntimeError> error;
+  // The exit code, when the script (or a function of the host) called `request_exit`. Then
+  // the run stopped early and cleanly: this is not an error, and it is not a normal end.
+  // `error` is empty and `value` is unit. A normal end and a runtime error have no exit code.
+  std::optional<int> exit_code;
   // The value of the last expression item (`f 1;;`). Unit when there is none.
   Value value;
 
+  // True when there is no error. A requested exit is not an error, so this is true for it.
+  // A program that wants to treat the exit code as a result checks `exit_code` first.
   bool ok() const { return !has_errors(diagnostics) && !error.has_value(); }
 };
 
@@ -106,9 +112,27 @@ class Interpreter {
   Value force(const Value& value);
   // Reports a runtime error at the place of the current call. Only the first error counts.
   void fail(std::string message);
+  // Asks the interpreter to stop the run, with an exit code. The function that calls this
+  // returns as usual (it should return at once, as it does after `fail`). Then the
+  // interpreter stops the script the same way as for an error: every function in the script
+  // and in the host returns normally, so all C++ destructors run. Nothing calls `std::exit`,
+  // and the host program goes on. `run` ends with `RunResult::exit_code` set, and with no
+  // error. Only the first stop counts: after an error (or an earlier exit request) a later
+  // `request_exit` does nothing. The code is for the host to use. The `orchid` program
+  // uses it as the process exit code, so keep it between 0 and 255 to work on all platforms.
+  //
+  // While the stop goes on, `failed()` is true, so a built-in function that calls back into
+  // the script returns at once, as it does for an error.
+  void request_exit(int code);
+  // The exit code of a pending exit request, or nothing. It is set from `request_exit` until
+  // the run ends (or `take_error` clears it). A host that calls `call` or `force` directly
+  // reads it when `failed()` is true, to tell an exit from an error.
+  std::optional<int> exit_code() const;
   bool failed() const;
   // Returns the error of the last `call` or `force` (with its message, position, and stack
-  // trace) and clears it. Returns nothing when there was no error.
+  // trace) and clears it. Returns nothing when there was no error. For a pending exit
+  // request it returns an error with the message "the script asked to exit with code N" and
+  // clears the request too, so read `exit_code()` first if you need the code.
   std::optional<RuntimeError> take_error();
   // Writes text to the output of `print`.
   void write(std::string_view text);

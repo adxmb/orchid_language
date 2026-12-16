@@ -1,0 +1,4 @@
+// Reads the variable that the test sets
+match Env.get "ORCHID_CLI_TEST_VAR" with
+| Some v -> print "var: ${v}"
+| None -> print "var: not set";;

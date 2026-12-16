@@ -1,0 +1,16 @@
+// Works with a file in the folder that is given as the first argument
+// It writes, appends, reads, checks, and removes a file, and prints what happens
+let folder = match Env.args () with
+| dir :: _ -> dir
+| [] -> ".";;
+let path = "${folder}/orchid_cli_files.txt";;
+let _ = File.remove path;;
+print "exists before: ${File.exists path}";;
+let _ = File.write path "one\n";;
+let _ = File.append path "two\n";;
+print "exists after: ${File.exists path}";;
+match File.read path with
+| Ok text -> print "read: ${String.length text} bytes"
+| Error why -> print "error: ${why}";;
+let _ = File.remove path;;
+print "exists at the end: ${File.exists path}";;

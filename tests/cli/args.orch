@@ -1,0 +1,4 @@
+// Prints the arguments of the program, one per line, and their number
+let args = Env.args ();;
+print "count: ${List.length args}";;
+List.iter print args;;
