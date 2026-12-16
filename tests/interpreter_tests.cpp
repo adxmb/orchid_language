@@ -1,6 +1,7 @@
 // Interpreter tests. Each test runs a small program and checks the output, the value, or the error.
 
 #include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -459,6 +460,73 @@ TEST(float_formatting) {
   CHECK_EQ(format_float(std::nan("")), "nan");
   CHECK_EQ(format_float(-INFINITY), "-inf");
   CHECK_EQ(format_float(0.0), "0.0");
+  CHECK_EQ(format_float(-0.0), "-0.0");
+}
+
+TEST(whole_floats_with_trailing_zeros_print_in_full) {
+  // These printed as "1e+01", "1e+02", and so on before.
+  CHECK_EQ(format_float(10.0), "10.0");
+  CHECK_EQ(format_float(100.0), "100.0");
+  CHECK_EQ(format_float(1000.0), "1000.0");
+  CHECK_EQ(format_float(120.0), "120.0");
+  CHECK_EQ(format_float(-10.0), "-10.0");
+  CHECK_EQ(format_float(1e15), "1000000000000000.0");
+  CHECK_EQ(format_float(1.5e10), "15000000000.0");
+  CHECK_EQ(format_float(1e20), "100000000000000000000.0");
+  CHECK_EQ(format_float(12.5), "12.5");
+  CHECK_EQ(format_float(1234.5678), "1234.5678");
+  CHECK_EQ(out("print 10.0;; print 100.0;; print (2.5 * 4.0);;"), "10.0\n100.0\n10.0\n");
+}
+
+TEST(small_and_large_floats_change_to_an_exponent) {
+  CHECK_EQ(format_float(1e21), "1e+21");
+  CHECK_EQ(format_float(-1.5e22), "-1.5e+22");
+  CHECK_EQ(format_float(0.5), "0.5");
+  CHECK_EQ(format_float(0.001), "0.001");
+  CHECK_EQ(format_float(0.000001), "0.000001");
+  CHECK_EQ(format_float(0.00001234), "0.00001234");
+  CHECK_EQ(format_float(1e-7), "1e-07");
+  CHECK_EQ(format_float(1.5e-7), "1.5e-07");
+  CHECK_EQ(format_float(-2e-10), "-2e-10");
+  CHECK_EQ(format_float(5e-324), "5e-324");
+  CHECK_EQ(format_float(1.7976931348623157e308), "1.7976931348623157e+308");
+}
+
+TEST(float_text_always_reads_back_as_the_same_value) {
+  const double samples[] = {0.1,
+                            0.2,
+                            0.3,
+                            1.0 / 3.0,
+                            2.0 / 3.0,
+                            1e-5,
+                            123.456,
+                            1e21,
+                            9.99e20,
+                            1e-6,
+                            9.9e-7,
+                            4.35,
+                            1e22,
+                            1e23,
+                            2.5e-8,
+                            6.02e23,
+                            299792458.0,
+                            1.0000000000000002,
+                            0.30000000000000004};
+  for (double d : samples) {
+    for (double sign : {1.0, -1.0}) {
+      std::string text = format_float(sign * d);
+      CHECK_EQ(std::strtod(text.c_str(), nullptr), sign * d);
+      // The text must look like a float: a point or an exponent.
+      CHECK(text.find_first_of(".e") != std::string::npos);
+    }
+  }
+  // A sweep of whole numbers and their tenths.
+  for (int i = 1; i <= 2000; ++i) {
+    double whole = static_cast<double>(i);
+    CHECK_EQ(std::strtod(format_float(whole).c_str(), nullptr), whole);
+    CHECK_EQ(std::strtod(format_float(whole / 10.0).c_str(), nullptr), whole / 10.0);
+    CHECK_EQ(std::strtod(format_float(whole * 1000.0).c_str(), nullptr), whole * 1000.0);
+  }
 }
 
 TEST(strings_are_shown_with_escapes) {

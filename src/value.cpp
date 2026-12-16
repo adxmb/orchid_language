@@ -190,14 +190,41 @@ std::vector<Value> Value::list_items() const {
 std::string format_float(double d) {
   if (std::isnan(d)) return "nan";
   if (std::isinf(d)) return d < 0 ? "-inf" : "inf";
-  char buf[40];
-  for (int precision = 1; precision <= 17; ++precision) {
-    std::snprintf(buf, sizeof buf, "%.*g", precision, d);
+  // Find the shortest number of digits that reads back as the same value. `%e` gives the
+  // digits and the exponent, so we can choose the layout ourselves.
+  char buf[48];
+  int digits = 1;
+  for (; digits <= 17; ++digits) {
+    std::snprintf(buf, sizeof buf, "%.*e", digits - 1, d);
     if (std::strtod(buf, nullptr) == d) break;
   }
-  std::string s = buf;
-  if (s.find_first_of(".e") == std::string::npos) s += ".0";
-  return s;
+  if (digits > 17) std::snprintf(buf, sizeof buf, "%.16e", d);
+  std::string text = buf;
+  const bool negative = std::signbit(d);
+  if (negative) text.erase(0, 1);
+  const size_t e_at = text.find('e');
+  const int exponent = std::atoi(text.c_str() + e_at + 1);
+  std::string mantissa = text.substr(0, e_at);  // "d" or "d.ddd"
+  std::string sig;                              // the significant digits, without the point
+  for (char c : mantissa)
+    if (c != '.') sig += c;
+  std::string out;
+  // Plain layout for 1e-6 <= |d| < 1e21. A whole number always shows ".0".
+  if (d == 0.0 || (exponent >= -6 && exponent < 21)) {
+    if (d == 0.0) {
+      out = "0.0";
+    } else if (exponent < 0) {
+      out = "0." + std::string(static_cast<size_t>(-exponent - 1), '0') + sig;
+    } else if (static_cast<size_t>(exponent) + 1 >= sig.size()) {
+      out = sig + std::string(static_cast<size_t>(exponent) + 1 - sig.size(), '0') + ".0";
+    } else {
+      out = sig.substr(0, static_cast<size_t>(exponent) + 1) + "." +
+            sig.substr(static_cast<size_t>(exponent) + 1);
+    }
+  } else {
+    out = text;  // exponent layout, for example "1e+21", "1.5e-07"
+  }
+  return negative ? "-" + out : out;
 }
 
 namespace {
