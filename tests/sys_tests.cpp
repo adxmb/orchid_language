@@ -512,11 +512,8 @@ TEST(file_functions_report_folders_and_bad_paths) {
   const std::string folder = dir.folder();
   CHECK_EQ(run(interp, "File.read " + lit(folder) + ";;").value,
            "Error \"cannot read '" + folder + "': it is a folder\"");
-  CHECK_EQ(run(interp, "File.write " + lit(folder) + " \"x\";;").value.find("it is a folder") !=
-                   std::string::npos
-               ? "yes"
-               : "no",
-           "yes");
+  CHECK(run(interp, "File.write " + lit(folder) + " \"x\";;").value.find("it is a folder") !=
+        std::string::npos);
   CHECK_EQ(run(interp, "File.remove " + lit(folder) + ";;").value,
            "Error \"cannot remove '" + folder + "': it is a folder\"");
   CHECK(std::filesystem::exists(std::filesystem::path(folder)));  // it was not removed
